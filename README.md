@@ -17,7 +17,7 @@ This mod fixes that, without making you play further into the story. The weather
   spell it moves around freely, not in a line: clouds → overcast → thunder → rain → storm → rain →
   overcast → storm... Nearby changes are likelier, but anything can follow anything. Some
   unsettled spells are **storm systems** that stay on the stormy end (rain, thunder,
-  thunderstorms, a rare hurricane).
+  thunderstorms, tropical storms, a rare hurricane).
 * A spell lasts **4 to 48 in-game hours** (about 19 on average). Within an unsettled spell a weather
   usually lasts an hour or a few, but sometimes half a day or more, storms most of all. So sun can
   last up to about two days, and so can a storm. A fair spell is always followed by an unsettled
@@ -27,6 +27,13 @@ This mod fixes that, without making you play further into the story. The weather
 * **Story missions are left alone.** When a story mission starts, the mod hands the weather back
   so the mission plays with its own weather. It takes over again about 20 seconds after the
   mission ends. Loading screens, fades and character switches pause it without undoing anything.
+
+GTA VI's weather drifts across the map: after a change, the new clouds and rain form nearby and
+roll over you within a couple of real minutes. A tour of the rain and storm types (development
+mode, `tour = 1`) measured the rain reaching the camera: `am_tropical_storm` and `am_hurricane`
+about 1.0, `am_thunder_storm` up to 0.5 as it arrived, `am_drizzle` a light 0.05, while rain,
+heavy rain and thunder were still brewing on the horizon after 45 s. So each weather lasts long
+enough for its clouds to arrive, and storm systems lean on the storms that reach you.
 
 Over 3,000 simulated in-game days at `variance = high` (`cargo run --release --example simulate`),
 the time comes out as: fair 40%, overcast 10%, rain 9%, dark overcast 8%, showers 7%, thunder 6%,
@@ -51,7 +58,7 @@ Look there first if something seems off.
 | `enabled` | `1` | `0` turns the whole mod off. |
 | `fair_share` | `40` | Percent of the time in fair spells (the game's own chapter 1 weather). |
 | `spell_hours_min` / `spell_hours_max` | `4` / `48` | How long a spell lasts, in in-game hours. |
-| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 2–6 h, few storm systems), `medium` (1.5–5 h), `high` (1–4 h, storm systems often), `extreme` (0.5–2.5 h, storm systems half the time). |
+| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 3–8 h, few storm systems), `medium` (2.5–7 h), `high` (2–6 h, storm systems often), `extreme` (1.5–4 h, storm systems half the time). |
 | `hurricanes` | `1` | A rare hurricane in storm systems. |
 | `dev` | `0` | Development mode (below). |
 
@@ -59,8 +66,8 @@ Look there first if something seems off.
 
 Set `dev = 1` to see it working straight away instead of waiting in-game hours:
 
-* With `fast = 1`, the mod's timing runs on a fast clock: an in-game hour lasts 10 real seconds,
-  so a typical spell lasts about 3 minutes. Blends take 8–12 seconds.
+* With `fast = 1`, the mod's timing runs on a fast clock: an in-game hour lasts 60 real seconds,
+  so a typical spell lasts about 20 minutes. Blends take 20–30 seconds.
 * Keys (they work only while the game window is in front, and beep when pressed):
 
   | Key | |

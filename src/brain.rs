@@ -34,6 +34,9 @@ pub mod hash {
     pub const THUNDER: u32 = 0xB677_829F;
     pub const THUNDERSTORM: u32 = 0x7C1C_4A13;
     pub const HURRICANE: u32 = 0x320D_0951;
+    /// `am_tropical_storm`: the game's own type, no generic name maps to it. In the tour it put
+    /// the most rain on the player (1.0, like the hurricane).
+    pub const TROPICAL_STORM: u32 = 0x0669_5AA4;
     pub const HAIL: u32 = 0x75A9_E268;
     pub const SANDSTORM: u32 = 0xB17F_6111;
 }
@@ -53,11 +56,12 @@ pub enum Kind {
     Rain,
     Thunder,
     Thunderstorm,
+    TropicalStorm,
     Hurricane,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Sunny,
         Kind::Clear,
         Kind::Misty,
@@ -70,6 +74,7 @@ impl Kind {
         Kind::Rain,
         Kind::Thunder,
         Kind::Thunderstorm,
+        Kind::TropicalStorm,
         Kind::Hurricane,
     ];
 
@@ -87,6 +92,7 @@ impl Kind {
             Kind::Rain => hash::RAIN,
             Kind::Thunder => hash::THUNDER,
             Kind::Thunderstorm => hash::THUNDERSTORM,
+            Kind::TropicalStorm => hash::TROPICAL_STORM,
             Kind::Hurricane => hash::HURRICANE,
         }
     }
@@ -109,6 +115,7 @@ impl Kind {
             Kind::Rain => "Rain",
             Kind::Thunder => "Thunder",
             Kind::Thunderstorm => "Thunderstorm",
+            Kind::TropicalStorm => "Tropical storm",
             Kind::Hurricane => "Hurricane",
         }
     }
@@ -126,15 +133,21 @@ impl Kind {
     pub const fn is_wet(self) -> bool {
         matches!(
             self,
-            Kind::Drizzle | Kind::Shower | Kind::Rain | Kind::Thunder | Kind::Thunderstorm | Kind::Hurricane
+            Kind::Drizzle
+                | Kind::Shower
+                | Kind::Rain
+                | Kind::Thunder
+                | Kind::Thunderstorm
+                | Kind::TropicalStorm
+                | Kind::Hurricane
         )
     }
 
     pub const fn is_stormy(self) -> bool {
-        matches!(self, Kind::Thunder | Kind::Thunderstorm | Kind::Hurricane)
+        matches!(self, Kind::Thunder | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
     }
 
-    /// How rough it is, 0 (fair) to 8 (hurricane): nearby levels are likelier next.
+    /// How rough it is, 0 (fair) to 9 (hurricane): nearby levels are likelier next.
     pub const fn level(self) -> i32 {
         match self {
             Kind::Sunny | Kind::Clear => 0,
@@ -145,7 +158,8 @@ impl Kind {
             Kind::Rain => 5,
             Kind::Thunder => 6,
             Kind::Thunderstorm => 7,
-            Kind::Hurricane => 8,
+            Kind::TropicalStorm => 8,
+            Kind::Hurricane => 9,
         }
     }
 }
@@ -197,13 +211,13 @@ pub fn hash_name(h: u32) -> String {
 /// How restless the unsettled spells are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variance {
-    /// Weathers last 2 to 6 hours; storm systems are rare.
+    /// Weathers last 3 to 8 hours; storm systems are rare.
     Low,
-    /// 1.5 to 5 hours; a storm system now and then.
+    /// 2.5 to 7 hours; a storm system now and then.
     Medium,
-    /// 1 to 4 hours; storm systems often.
+    /// 2 to 6 hours; storm systems often.
     High,
-    /// 0.5 to 2.5 hours; storm systems half the time.
+    /// 1.5 to 4 hours; storm systems half the time.
     Extreme,
 }
 
@@ -230,10 +244,12 @@ impl Variance {
     /// In-game minutes a weather usually lasts in an unsettled spell (min, max).
     pub const fn usual_minutes(self) -> (u64, u64) {
         match self {
-            Variance::Low => (120, 360),
-            Variance::Medium => (90, 300),
-            Variance::High => (60, 240),
-            Variance::Extreme => (30, 150),
+            // An in-game hour is a few real minutes, and the game's weather drifts in over the
+            // map: a storm takes a couple of real minutes to roll over the player.
+            Variance::Low => (180, 480),
+            Variance::Medium => (150, 420),
+            Variance::High => (120, 360),
+            Variance::Extreme => (90, 240),
         }
     }
 
@@ -341,6 +357,7 @@ fn spell_weight(spell: SpellKind, k: Kind, hour: u32, hurricanes: bool) -> u64 {
             Rain => 14,
             Thunder => 10,
             Thunderstorm => 11,
+            TropicalStorm => 3,
             Hurricane => 0,
         },
         SpellKind::StormSystem => match k {
@@ -350,8 +367,9 @@ fn spell_weight(spell: SpellKind, k: Kind, hour: u32, hurricanes: bool) -> u64 {
             Drizzle => 4,
             Shower => 10,
             Rain => 22,
-            Thunder => 16,
-            Thunderstorm => 24,
+            Thunder => 14,
+            Thunderstorm => 22,
+            TropicalStorm => 14,
             Hurricane => if hurricanes { 3 } else { 0 },
         },
     }
@@ -370,7 +388,7 @@ fn step_weight(from: Kind, to: Kind) -> u64 {
 
 /// Rain or worse: what counts towards a stormy stretch.
 pub const fn is_stormy_stretch(k: Kind) -> bool {
-    matches!(k, Kind::Rain | Kind::Thunder | Kind::Thunderstorm | Kind::Hurricane)
+    matches!(k, Kind::Rain | Kind::Thunder | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
 }
 
 /// The next weather in a spell, never the same as `from`, only from `available`.
@@ -1108,7 +1126,7 @@ mod tests {
         let mut lens: Vec<i64> = runs.iter().filter(|(k, _)| k.is_some()).map(|(_, m)| *m).collect();
         lens.sort();
         let median = lens[lens.len() / 2];
-        assert!((60..=8 * 60).contains(&median), "median {median} min");
+        assert!((120..=10 * 60).contains(&median), "median {median} min");
     }
 
     #[test]

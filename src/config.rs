@@ -15,7 +15,7 @@ pub struct Config {
     pub hurricanes: bool,
     /// Development: fast clock, hotkeys, a detailed log.
     pub dev: bool,
-    /// With `dev`: an in-game hour lasts 30 real seconds for the mod's timing.
+    /// With `dev`: an in-game hour lasts 60 real seconds for the mod's timing.
     pub dev_fast: bool,
     /// With `dev`: first a tour of the rain and storm types, measuring the rain at the camera.
     pub dev_tour: bool,
@@ -46,7 +46,7 @@ impl Default for Config {
             key_spell: 0x24,  // Home
             key_toggle: 0x23, // End
             key_status: 0x2E, // Delete
-            storm_kind: Kind::Thunderstorm,
+            storm_kind: Kind::TropicalStorm,
         }
     }
 }
@@ -72,11 +72,12 @@ fair_share = 40
 spell_hours_min = 4
 spell_hours_max = 48
 
-; How restless the unsettled spells are:
-;   low     = each weather lasts 2 to 6 hours, storm systems rare
-;   medium  = 1.5 to 5 hours, a storm system now and then
-;   high    = 1 to 4 hours, storm systems often
-;   extreme = 0.5 to 2.5 hours, storm systems half the time
+; How restless the unsettled spells are (the game's weather drifts in over the map, so a storm
+; takes a couple of real minutes to roll over you):
+;   low     = each weather lasts 3 to 8 hours, storm systems rare
+;   medium  = 2.5 to 7 hours, a storm system now and then
+;   high    = 2 to 6 hours, storm systems often
+;   extreme = 1.5 to 4 hours, storm systems half the time
 ; Now and then one weather lasts much longer (up to two days), storms most of all.
 variance = high
 
@@ -88,7 +89,7 @@ hurricanes = 1
 ; and does, and (with fast = 1) the mod's timing runs on a fast clock. Turn it off for normal play.
 dev = 0
 
-; In development mode: an in-game hour lasts 30 real seconds for the mod's timing (1), or the
+; In development mode: an in-game hour lasts 60 real seconds for the mod's timing (1), or the
 ; game's real clock (0).
 fast = 1
 
@@ -110,8 +111,8 @@ key_toggle = End
 key_status = Delete
 
 ; What the storm key starts with: Clouds, Overcast, Dark overcast, Drizzle, Shower, Rain,
-; Thunder, Thunderstorm, Hurricane, Misty, Fog.
-storm = Thunderstorm
+; Thunder, Thunderstorm, Tropical storm, Hurricane, Misty, Fog.
+storm = Tropical storm
 ";
 
 /// A key by name or hex code.
@@ -236,7 +237,7 @@ mod tests {
         let c = parse("variance = wild\nfair_share = 140\nfoo = 1\nnonsense\nstorm = sunny\n", &mut p);
         assert_eq!(c.variance, Variance::High);
         assert_eq!(c.fair_share, 40);
-        assert_eq!(c.storm_kind, Kind::Thunderstorm);
+        assert_eq!(c.storm_kind, Kind::TropicalStorm);
         assert_eq!(p.len(), 5, "{p:?}");
         let mut p = Vec::new();
         let c = parse("spell_hours_min = 10\nspell_hours_max = 5\n", &mut p);

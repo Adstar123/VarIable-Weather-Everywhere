@@ -20,8 +20,8 @@ const MISSION_CHECK_MS: u64 = 500;
 const DATA_CHECK_MS: u64 = 1_000;
 /// In a fair spell, how often the season is checked (a mission may have changed it).
 const FAIR_SEASON_CHECK_MS: u64 = 10_000;
-/// Development fast clock: in-game minutes per real second (an in-game hour in 30 s).
-const FAST_MINUTES_PER_SECOND: u64 = 2;
+/// Development fast clock: in-game minutes per real second (an in-game hour in 60 s).
+const FAST_MINUTES_PER_SECOND: u64 = 1;
 /// The game's own transition runs this much longer than the mod's blend, so the hold lands while
 /// it is still (just) running: the weather never falls back to the old one in between.
 const TRANSITION_STRETCH: f32 = 1.03;
