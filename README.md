@@ -1,5 +1,7 @@
 # VarIable Weather Everywhere
 
+![A forced hurricane: flooded street, debris in the wind, dark storm sky](docs/hurricane.jpg)
+
 More weather, and more varied weather, for a game running on PC
 under **larp** and its forks (LarpCity and others). One DLL dropped into larp's `mods` folder: no
 launcher, no script hook, no mod menu.
