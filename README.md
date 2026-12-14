@@ -1,10 +1,10 @@
 # VarIable Weather Everywhere
 
-More weather, and more varied weather, for GTA VI (the Xbox Series build **1.0.2.1**) running on PC
+More weather, and more varied weather, for a game running on PC
 under **larp** and its forks (LarpCity and others). One DLL dropped into larp's `mods` folder: no
 launcher, no script hook, no mod menu.
 
-On 1.0.2.1 the weather barely changes. The game picks each day's weather from a *season*, and the
+On the games version the weather barely changes. The game picks each day's weather from a *season*, and the
 season comes from the story chapter you've reached. Chapter 1 is a mostly clear winter, and on this
 build the story never moves the season on, so most playthroughs see sun, sun and more sun.
 
