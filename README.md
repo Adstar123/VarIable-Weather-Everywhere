@@ -22,7 +22,8 @@ This mod fixes that, without making you play further into the story. The weather
   usually lasts an hour or a few, but sometimes half a day or more, storms most of all. So sun can
   last up to about two days, and so can a storm. A fair spell is always followed by an unsettled
   one, and one stretch of rain and storms never outlasts two days.
-* Every change blends smoothly over a minute or so.
+* Every change is a transition the game runs itself, over a minute or so, and the result is held
+  just before it ends, so nothing snaps. Thunder and storms add lightning flashes now and then.
 * **Story missions are left alone.** When a story mission starts, the mod hands the weather back
   so the mission plays with its own weather. It takes over again about 20 seconds after the
   mission ends. Loading screens, fades and character switches pause it without undoing anything.
@@ -70,7 +71,11 @@ Set `dev = 1` to see it working straight away instead of waiting in-game hours:
   | End | The mod off / on (off = the game's own weather) |
   | Delete | Write a status line to the log |
 
-* The log records every spell and change, the game's weather whenever it changes, and a status
+* With `tour = 1`, it first runs a tour of the game's rain and storm types (`am_rain`,
+  `am_thunder_storm`, `am_tropical_storm`...): each is held 45 s while the log measures the rain
+  that reaches the camera (the weather engine's rain value LarpCity measured in #5574). Stay
+  outside in free roam for its 14 minutes.
+* The log records every spell and change, the rain at the camera, the game's weather whenever it changes, and a status
   line every 30 seconds.
 
 Set `dev = 0` again for normal play.
@@ -91,9 +96,10 @@ larp loads the DLL before the game starts. A thread waits for larp to map the ga
 
 Weather changes go through the game's own commands, each of which takes the game's weather lock:
 
-* A blend is driven step by step with `SET_CURR_WEATHER_STATE`. Both weathers are checked against
+* A change starts the game's own timed transition (`SET_WEATHER_TYPE` with blend and seconds),
+  which the game's weather update runs even while a weather is held. The result is held with
+  `SET_WEATHER_TYPE(now, hold)` just before the transition ends. Both weathers are checked against
   the game's type table first, because the game stores their indices unchecked.
-* The result is held with `SET_WEATHER_TYPE(now, hold)`.
 * The weather is handed back with `CLEAR_WEATHER_TYPE_PERSIST`, which blends back to the natural
   cycle.
 

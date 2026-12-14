@@ -150,17 +150,48 @@ impl Kind {
     }
 }
 
-/// A name for any weather hash the game reports.
-pub fn hash_name(h: u32) -> &'static str {
-    match Kind::from_hash(h) {
-        Some(k) => k.name(),
-        None => match h {
-            hash::HAIL => "Hail",
-            hash::SANDSTORM => "Sandstorm",
-            0 => "none",
-            _ => "other",
-        },
+/// joaat, the game's name hash.
+pub fn joaat(s: &str) -> u32 {
+    let mut h: u32 = 0;
+    for b in s.to_ascii_lowercase().bytes() {
+        h = h.wrapping_add(b as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
     }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// The game's own weather type names on 1.0.2.1 (found by hashing candidate names against its
+/// type table): the `am_` types (the generic names map onto these), each also per season.
+pub const GAME_TYPE_NAMES: &[&str] = &[
+    "highpressure", "sunny", "misty", "fog", "clouds", "overcast", "dark_overcast", "drizzle", "rain", "thunder",
+    "thunderstorm", "hurricane", "shower", "hail", "sandstorm", "clear",
+    "am_overcast_light", "am_highpressure", "am_clear", "am_sunny", "am_misty", "am_fog", "am_scattered_clouds",
+    "am_clouds", "am_mixed", "am_mixed_heavy", "am_overcast", "am_haze", "am_heavyrain", "am_rain", "am_shower",
+    "am_drizzle", "am_thunder", "am_thunder_lightning", "am_thunder_storm", "am_tropical_storm", "am_hurricane",
+    "am_highpressure_sp", "am_clear_sp", "am_sunny_sp", "am_scattered_clouds_sp", "am_mixed_sp", "am_clouds_sp",
+    "am_drizzle_sp", "am_rain_sp", "am_heavyrain_sp", "am_shower_sp", "am_shower_clear_sp", "am_shower_mixed_sp",
+    "am_misty_sp", "am_fog_sp", "am_highpressure_su", "am_clear_su", "am_sunny_su", "am_scattered_clouds_su",
+    "am_clouds_su", "am_haze_su", "am_mixed_su", "am_overcast_su", "am_rain_su", "am_heavyrain_su", "am_shower_su",
+    "am_shower_clear_su", "am_shower_mixed_su", "am_drizzle_su", "am_thunder_su", "am_thunder_lightning_su",
+    "am_thunder_storm_su", "am_tropical_storm_su", "am_highpressure_au", "am_clear_au", "am_sunny_au",
+    "am_scattered_clouds_au", "am_clouds_au", "am_mixed_au", "am_haze_au", "am_overcast_au", "am_rain_au",
+    "am_heavyrain_au", "am_shower_au", "am_shower_clear_au", "am_shower_mixed_au", "am_drizzle_au", "am_thunder_au",
+    "am_thunder_lightning_au", "am_thunder_storm_au", "am_tropical_storm_au", "am_hurricane_au", "am_misty_au",
+    "am_fog_au",
+];
+
+/// A name for any weather hash the game reports (its own type name when known).
+pub fn hash_name(h: u32) -> String {
+    if h == 0 {
+        return "none".into();
+    }
+    if let Some(n) = GAME_TYPE_NAMES.iter().find(|n| joaat(n) == h) {
+        return (*n).into();
+    }
+    format!("{h:#010x}")
 }
 
 /// How restless the unsettled spells are.
@@ -390,7 +421,7 @@ impl Tuning {
             hurricanes,
             fair_share: fair_share.min(100),
             spell_hours,
-            blend_ms: if fast { (8_000, 12_000) } else { (45_000, 90_000) },
+            blend_ms: if fast { (20_000, 30_000) } else { (45_000, 90_000) },
         }
     }
 
@@ -466,8 +497,8 @@ impl Look {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Nothing,
-    /// Show `t` of the way from `from` to `to` (a blend the engine drives, a step each tick).
-    Step { from: u32, to: Kind, t: f32 },
+    /// A blend from `from` to `to` over `len_ms`, `t` of the way (0 when it starts).
+    Step { from: u32, to: Kind, t: f32, len_ms: u64 },
     /// The blend reached `to`: hold it.
     Hold(Kind),
     /// Let go: the game's own weather (or the mission's) again.
@@ -672,7 +703,7 @@ impl Engine {
         let (lo, hi) = self.tuning.blend_ms;
         let len = self.rng.between(lo, hi).max(1);
         self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len });
-        Act::Step { from, to: k, t: 0.0 }
+        Act::Step { from, to: k, t: 0.0, len_ms: len }
     }
 
     /// Switches the engine off (it lets go) or on again.
@@ -793,7 +824,7 @@ impl Engine {
                 self.changes += 1;
                 return Act::Hold(b.to);
             }
-            return Act::Step { from: b.from, to: b.to, t: t.clamp(0.0, 1.0) };
+            return Act::Step { from: b.from, to: b.to, t: t.clamp(0.0, 1.0), len_ms: b.len_ms };
         }
 
         // Our hold is gone (a load, a mission's weather): blend back to the spell's weather.
@@ -902,6 +933,14 @@ mod tests {
         assert_eq!(joaat("thunderstorm"), hash::THUNDERSTORM);
         assert_eq!(joaat("hurricane"), hash::HURRICANE);
         assert_eq!(joaat("rain"), hash::RAIN);
+    }
+
+    #[test]
+    fn game_type_names() {
+        assert_eq!(hash_name(joaat("am_thunder_storm")), "am_thunder_storm");
+        assert_eq!(joaat("am_rain"), 0x2F55_E2BE);
+        assert_eq!(joaat("am_thunder_storm"), 0xFA4D_667F);
+        assert_eq!(hash_name(0x1234_5678), "0x12345678");
     }
 
     #[test]
@@ -1124,7 +1163,7 @@ mod tests {
     fn an_unsettled_spell_blends_holds_and_changes_on_the_clock() {
         let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (48, 48), false), 2, Kind::ALL.to_vec());
         let to = match e.tick(&look(0, 0, false, Holder::Nobody)) {
-            Act::Step { from, to, t } => {
+            Act::Step { from, to, t, .. } => {
                 assert_eq!((from, t), (hash::SUNNY, 0.0));
                 assert!(!to.is_fair());
                 to
@@ -1228,6 +1267,6 @@ mod tests {
 
     #[test]
     fn fast_blends_are_short() {
-        assert!(Tuning::new(Variance::Low, true, 40, (4, 48), true).blend_ms.1 <= 12_000);
+        assert!(Tuning::new(Variance::Low, true, 40, (4, 48), true).blend_ms.1 <= 30_000);
     }
 }

@@ -270,8 +270,9 @@ pub mod id {
     pub const IS_SCREEN_FADED_OUT: u64 = 0x20D0_07B8_0AB8_D37F;
     pub const GET_IS_LOADING_SCREEN_ACTIVE: u64 = 0x6F9A_64F3_8E2B_40A7;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0xAD68_86E2_12DF_34E0;
+    pub const FORCE_LIGHTNING_FLASH: u64 = 0xAEF0_5F7F_C962_4A4D;
 
-    pub const ALL: [(u64, &str); 17] = [
+    pub const ALL: [(u64, &str); 18] = [
         (PLAYER_PED_ID, "PLAYER_PED_ID"),
         (GET_GAME_TIMER, "GET_GAME_TIMER"),
         (GET_CLOCK_HOURS, "GET_CLOCK_HOURS"),
@@ -289,6 +290,7 @@ pub mod id {
         (IS_SCREEN_FADED_OUT, "IS_SCREEN_FADED_OUT"),
         (GET_IS_LOADING_SCREEN_ACTIVE, "GET_IS_LOADING_SCREEN_ACTIVE"),
         (IS_PLAYER_SWITCH_IN_PROGRESS, "IS_PLAYER_SWITCH_IN_PROGRESS"),
+        (FORCE_LIGHTNING_FLASH, "FORCE_LIGHTNING_FLASH"),
     ];
 }
 
@@ -411,6 +413,18 @@ pub const SEASON_TABLE_READ: Site = Site {
     bytes: &[0x56, 0x44, 0x0f, 0xb7, 0x0d, 0xa7, 0x5c, 0x7d, 0x08, 0x4d, 0x85, 0xc9, 0x74, 0x40, 0x4c, 0x8b, 0x15, 0x93, 0x5c, 0x7d, 0x08, 0x31, 0xc0, 0x4c],
 };
 
+/// The weather engine's rain-at-the-camera value: `vmovss [rip+X], xmm1` in the function that
+/// computes it, X = an `f32` the rain effect, wetness and many other systems read (LarpCity #5574
+/// measured it as the drop intensity: 0 dry, about 1.3 in mission rain). Only read.
+pub const RAIN_WRITE: Site = Site {
+    name: "rain intensity write",
+    rva: 0x0237_1230,
+    bytes: &[
+        0xc5, 0xfa, 0x10, 0x05, 0x14, 0xea, 0xaf, 0x07, 0xc5, 0xf0, 0x57, 0xc9, 0xc5, 0xf8, 0x2e, 0xc8, 0x72, 0x09, 0xc5,
+        0xfa, 0x11, 0x0d, 0xba, 0x4f, 0x7d, 0x08, 0xc3,
+    ],
+};
+
 /// The RVA a `rip`-relative operand points at: its 32-bit displacement sits at `disp_at` (from the
 /// site's start) and the instruction ends at `end`.
 pub fn rip_target(site_rva: u32, bytes: &[u8], disp_at: usize, end: usize) -> u32 {
@@ -447,6 +461,8 @@ pub struct Engine {
     pub threads: Option<(usize, usize)>,
     /// `u16` count and `*const [season; count]`.
     pub seasons: Option<(usize, usize)>,
+    /// `f32` rain at the camera.
+    pub rain: Option<usize>,
 }
 
 pub const WEATHER_TYPE_SIZE: usize = 56;
@@ -475,7 +491,11 @@ impl Engine {
             let s = &SEASON_TABLE_READ;
             (b + rip_target(s.rva, s.bytes, 5, 9) as usize, b + rip_target(s.rva, s.bytes, 17, 21) as usize)
         });
-        Engine { index_fn, reset_forced_fn, set_now_persist_fn, clear_persist_fn, types, persist, threads, seasons }
+        let rain = verify(img, &RAIN_WRITE).then(|| {
+            let s = &RAIN_WRITE;
+            b + rip_target(s.rva, s.bytes, 22, 26) as usize
+        });
+        Engine { index_fn, reset_forced_fn, set_now_persist_fn, clear_persist_fn, types, persist, threads, seasons, rain }
     }
 
     /// The game's weather types, by name hash, in its order.
@@ -486,6 +506,24 @@ impl Engine {
             return Vec::new();
         }
         (0..(n as usize).min(512)).filter_map(|i| read::<u32>(t + WEATHER_TYPE_SIZE * i)).collect()
+    }
+
+    /// Rain at the camera now (0 dry), if readable.
+    pub fn rain_now(&self) -> Option<f32> {
+        read::<f32>(self.rain?).filter(|v| v.is_finite())
+    }
+
+    /// Each weather type's sky preset (the pointer at +0x28 of its entry): types sharing one look
+    /// alike; LarpCity #5574 found the calendar's rain types share a dry type's sparse preset.
+    pub fn sky_presets(&self) -> Vec<(u32, usize)> {
+        let Some((count_at, table_at)) = self.types else { return Vec::new() };
+        let (Some(n), Some(t)) = (read::<u32>(count_at), read::<usize>(table_at)) else { return Vec::new() };
+        if !plausible(t) {
+            return Vec::new();
+        }
+        (0..(n as usize).min(512))
+            .filter_map(|i| Some((read::<u32>(t + WEATHER_TYPE_SIZE * i)?, read::<usize>(t + WEATHER_TYPE_SIZE * i + 0x28)?)))
+            .collect()
     }
 
     /// The game's seasons and their cycles (name hashes); empty until its weather data is loaded.

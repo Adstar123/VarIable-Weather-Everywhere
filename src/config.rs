@@ -15,8 +15,10 @@ pub struct Config {
     pub hurricanes: bool,
     /// Development: fast clock, hotkeys, a detailed log.
     pub dev: bool,
-    /// With `dev`: an in-game hour lasts 10 real seconds for the mod's timing.
+    /// With `dev`: an in-game hour lasts 30 real seconds for the mod's timing.
     pub dev_fast: bool,
+    /// With `dev`: first a tour of the rain and storm types, measuring the rain at the camera.
+    pub dev_tour: bool,
     /// Development keys (virtual-key codes).
     pub key_next: u32,
     pub key_storm: u32,
@@ -38,6 +40,7 @@ impl Default for Config {
             hurricanes: true,
             dev: false,
             dev_fast: true,
+            dev_tour: false,
             key_next: 0x21,   // Page Up
             key_storm: 0x22,  // Page Down
             key_spell: 0x24,  // Home
@@ -85,9 +88,13 @@ hurricanes = 1
 ; and does, and (with fast = 1) the mod's timing runs on a fast clock. Turn it off for normal play.
 dev = 0
 
-; In development mode: an in-game hour lasts 10 real seconds for the mod's timing (1), or the
+; In development mode: an in-game hour lasts 30 real seconds for the mod's timing (1), or the
 ; game's real clock (0).
 fast = 1
+
+; In development mode: first a tour of the rain and storm types (about 14 minutes; stay outside
+; in free roam), each held 45 s while the log measures how much rain reaches the camera.
+tour = 0
 
 ; Keys (development mode only). Names: PageUp, PageDown, Home, End, Delete, Insert,
 ; F1 to F12 (larp uses F5, F6, F8, F9 and F10), NumPad0 to NumPad9, or a hex code like 0x21.
@@ -166,6 +173,7 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
             "hurricanes" => flag(v).map(|b| c.hurricanes = b).is_some(),
             "dev" => flag(v).map(|b| c.dev = b).is_some(),
             "fast" => flag(v).map(|b| c.dev_fast = b).is_some(),
+            "tour" => flag(v).map(|b| c.dev_tour = b).is_some(),
             "key_next_weather" => key_code(v).map(|x| c.key_next = x).is_some(),
             "key_storm" => key_code(v).map(|x| c.key_storm = x).is_some(),
             "key_new_spell" => key_code(v).map(|x| c.key_spell = x).is_some(),

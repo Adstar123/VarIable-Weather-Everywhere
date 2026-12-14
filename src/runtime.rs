@@ -20,8 +20,30 @@ const MISSION_CHECK_MS: u64 = 500;
 const DATA_CHECK_MS: u64 = 1_000;
 /// In a fair spell, how often the season is checked (a mission may have changed it).
 const FAIR_SEASON_CHECK_MS: u64 = 10_000;
-/// Development fast clock: in-game minutes per real second.
-const FAST_MINUTES_PER_SECOND: u64 = 6;
+/// Development fast clock: in-game minutes per real second (an in-game hour in 30 s).
+const FAST_MINUTES_PER_SECOND: u64 = 2;
+/// The game's own transition runs this much longer than the mod's blend, so the hold lands while
+/// it is still (just) running: the weather never falls back to the old one in between.
+const TRANSITION_STRETCH: f32 = 1.03;
+/// Development tour: the rain and storm types, each blended to and held for a while, with the rain
+/// that reaches the camera measured.
+const TOUR: &[&str] = &[
+    "am_drizzle", "am_shower", "am_rain", "am_heavyrain", "am_thunder", "am_thunder_lightning", "am_thunder_storm",
+    "am_tropical_storm", "am_hurricane", "am_rain_su", "am_heavyrain_su", "am_thunder_storm_su", "am_thunder_storm_au",
+    "am_tropical_storm_au",
+];
+const TOUR_BLEND_MS: u64 = 15_000;
+const TOUR_HOLD_MS: u64 = 45_000;
+
+/// The development tour's progress.
+struct Tour {
+    step: usize,
+    /// When this type's blend started (game timer ms).
+    started: u64,
+    held: bool,
+    samples: Vec<f32>,
+    results: Vec<(String, f32, f32)>,
+}
 
 pub struct Runtime {
     pub cfg: Config,
@@ -50,6 +72,9 @@ pub struct Runtime {
     last_weather_logged: (u32, u32),
     bad_from_logged: bool,
     checked_from: Option<(u32, bool)>,
+    tour: Option<Tour>,
+    next_flash: u64,
+    last_rain_logged: f32,
 }
 
 static RT: Mutex<Option<Runtime>> = Mutex::new(None);
@@ -86,6 +111,9 @@ impl Runtime {
             last_weather_logged: (0, 0),
             bad_from_logged: false,
             checked_from: None,
+            tour: None,
+            next_flash: 0,
+            last_rain_logged: -1.0,
         }
     }
 
@@ -172,6 +200,23 @@ impl Runtime {
                 .collect();
             dlog!("the game's seasons and their cycles: {}", list.join("; "));
         }
+        if self.cfg.dev {
+            let presets = self.eng.sky_presets();
+            let mut groups: Vec<(usize, Vec<String>)> = Vec::new();
+            for (i, (h, p)) in presets.iter().enumerate() {
+                let n = brain::hash_name(*h);
+                let label = format!("#{i} {n}");
+                match groups.iter_mut().find(|(gp, _)| gp == p) {
+                    Some((_, v)) => v.push(label),
+                    None => groups.push((*p, vec![label])),
+                }
+            }
+            let rain_preset = presets.get(36).map(|x| x.1);
+            log!("sky presets: {} weather types share {} presets", presets.len(), groups.len());
+            for (gi, (p, v)) in groups.iter().enumerate() {
+                log!("  preset {gi}{}: {}", if Some(*p) == rain_preset { " (am_rain's)" } else { "" }, v.join(", "));
+            }
+        }
         // Fair spells: the save's own winter if it is on one (what chapter 1 has shown it), else
         // chapter 1's.
         self.fair_season = if season == brain::WINTER {
@@ -207,6 +252,15 @@ impl Runtime {
             );
             self.weather = Some(brain::Engine::new(tuning, self.seed, available));
             log!("weather spells: running");
+            if self.cfg.dev && self.cfg.dev_tour && self.eng.rain.is_some() {
+                self.tour = Some(Tour { step: 0, started: 0, held: false, samples: Vec::new(), results: Vec::new() });
+                log!(
+                    "TOUR: {} rain and storm types, each blended to and held {} s while the rain at the camera is measured (about {} minutes). Stay outside in free roam. The spells start after it.",
+                    TOUR.len(),
+                    TOUR_HOLD_MS / 1000,
+                    (TOUR.len() as u64 * (TOUR_BLEND_MS + TOUR_HOLD_MS)).div_ceil(60_000)
+                );
+            }
         } else {
             log!("weather spells: OFF (fewer than three usable weathers)");
         }
@@ -310,6 +364,107 @@ impl Runtime {
         }
     }
 
+    /// Starts the game's own transition to weather `hash` over `secs` (a hash the game has).
+    fn transition(&mut self, hash: u32, secs: f32) {
+        // SAFETY: (u32 weather, bool now, bool hold, bool blend, f32 seconds, bool flags, bool):
+        // with blend and seconds, the game's forced transition to the type.
+        unsafe {
+            self.n.call(
+                id::SET_WEATHER_TYPE,
+                &[u32_arg(hash), bool_arg(false), bool_arg(false), bool_arg(true), f32_arg(secs.max(0.5)), bool_arg(false), bool_arg(false)],
+            )
+        };
+    }
+
+    /// Holds weather `hash` now (a hash the game has).
+    fn hold_hash(&mut self, hash: u32) {
+        // SAFETY: (u32 weather, bool now, bool hold, bool blend, f32 seconds, bool flags, bool).
+        unsafe {
+            self.n.call(
+                id::SET_WEATHER_TYPE,
+                &[u32_arg(hash), bool_arg(true), bool_arg(true), bool_arg(false), f32_arg(0.0), bool_arg(false), bool_arg(false)],
+            )
+        };
+    }
+
+    /// The development tour, one tick. `true` while it runs (the spells wait).
+    fn tour_tick(&mut self, l: &Look) -> bool {
+        let Some(mut tour) = self.tour.take() else { return false };
+        if l.busy || l.quiet {
+            self.tour = Some(tour);
+            return true;
+        }
+        let rain = self.eng.rain_now().unwrap_or(0.0);
+        loop {
+            let Some(name) = TOUR.get(tour.step) else {
+                let mut r = tour.results.clone();
+                r.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                log!("TOUR done. Rain at the camera while held (average / most), wettest first:");
+                for (n, avg, max) in &r {
+                    log!("  {n:24} {avg:.2} / {max:.2}");
+                }
+                self.release();
+                log!("TOUR: weather handed back; the spells start now");
+                return false;
+            };
+            let hash = brain::joaat(name);
+            if self.eng.weather_index(hash).is_none() {
+                log!("TOUR: {name} is not in this game, skipped");
+                tour.step += 1;
+                continue;
+            }
+            if tour.started == 0 {
+                tour.started = l.now_ms.max(1);
+                tour.held = false;
+                tour.samples.clear();
+                self.transition(hash, TOUR_BLEND_MS as f32 / 1000.0 * TRANSITION_STRETCH);
+                log!("TOUR {}/{}: blending to {name}", tour.step + 1, TOUR.len());
+                break;
+            }
+            let age = l.now_ms.saturating_sub(tour.started);
+            if !tour.held && age >= TOUR_BLEND_MS {
+                self.hold_hash(hash);
+                tour.held = true;
+            }
+            if tour.held {
+                tour.samples.push(rain);
+            }
+            if age >= TOUR_BLEND_MS + TOUR_HOLD_MS {
+                let n = tour.samples.len().max(1) as f32;
+                let avg = tour.samples.iter().sum::<f32>() / n;
+                let max = tour.samples.iter().cloned().fold(0.0f32, f32::max);
+                log!("TOUR {}/{}: {name}: rain at the camera {avg:.2} on average, {max:.2} at most", tour.step + 1, TOUR.len());
+                tour.results.push((name.to_string(), avg, max));
+                tour.step += 1;
+                tour.started = 0;
+                continue;
+            }
+            break;
+        }
+        self.tour = Some(tour);
+        true
+    }
+
+    /// Lightning now and then while the mod holds a thundery weather.
+    fn lightning(&mut self, l: &Look) {
+        let stormy = self.weather.as_ref().and_then(|w| w.held).is_some_and(|k| k.is_stormy());
+        if !stormy || l.busy || l.quiet || !self.n.has(id::FORCE_LIGHTNING_FLASH) {
+            self.next_flash = 0;
+            return;
+        }
+        if self.next_flash == 0 {
+            self.next_flash = l.now_ms + 5_000 + (l.now_ms.wrapping_mul(2_654_435_761) % 20_000);
+            return;
+        }
+        if l.now_ms >= self.next_flash {
+            // SAFETY: no arguments.
+            unsafe { self.n.call(id::FORCE_LIGHTNING_FLASH, &[]) };
+            dlog!("lightning");
+            // Every 8 to 40 s.
+            self.next_flash = l.now_ms + 8_000 + (l.now_ms.wrapping_mul(2_654_435_761) % 32_000);
+        }
+    }
+
     /// Puts the game on the fair season if it isn't on it.
     fn ensure_fair_season(&mut self) {
         let Some(want) = self.fair_season else { return };
@@ -335,7 +490,7 @@ impl Runtime {
     fn apply(&mut self, act: Act) {
         match act {
             Act::Nothing => {}
-            Act::Step { from, to, t } => {
+            Act::Step { from, to, t, len_ms } => {
                 let from_ok = match self.checked_from {
                     Some((h, ok)) if h == from => ok,
                     _ => {
@@ -351,6 +506,16 @@ impl Runtime {
                     }
                     return;
                 }
+                if self.n.has(id::SET_WEATHER_TYPE) {
+                    // The game runs the transition itself (its forced transition, which runs even
+                    // while a weather is held); the hold lands just before it ends.
+                    if t == 0.0 {
+                        let secs = len_ms as f32 / 1000.0 * TRANSITION_STRETCH;
+                        self.transition(to.hash(), secs);
+                        log!("weather: {} -> {} (the game blends over {:.0} s)", brain::hash_name(from), to.name(), secs);
+                    }
+                    return;
+                }
                 if t == 0.0 {
                     log!("weather: {} -> {} (blending)", brain::hash_name(from), to.name());
                 }
@@ -363,16 +528,10 @@ impl Runtime {
                 // The game's own command first: under the weather lock it resets the forced
                 // transition and holds the type now (Weather_SetNowPersist, flags 0). The engine
                 // call is the fallback.
-                let by_command = self.index.contains_key(&k)
-                    && self.n.has(id::SET_WEATHER_TYPE)
-                    // SAFETY: (u32 weather, bool now, bool hold, bool blend, f32 seconds, bool flags, bool).
-                    && unsafe {
-                        self.n.call(
-                            id::SET_WEATHER_TYPE,
-                            &[u32_arg(k.hash()), bool_arg(true), bool_arg(true), bool_arg(false), f32_arg(0.0), bool_arg(false), bool_arg(false)],
-                        )
-                    }
-                    .is_some();
+                let by_command = self.index.contains_key(&k) && self.n.has(id::SET_WEATHER_TYPE);
+                if by_command {
+                    self.hold_hash(k.hash());
+                }
                 if !by_command && self.hold_by_engine {
                     if let Some(&i) = self.index.get(&k) {
                         self.eng.hold(i);
@@ -431,6 +590,10 @@ impl Runtime {
                 self.status(look);
                 continue;
             }
+            if self.tour.is_some() {
+                log!("key: the tour is running (set tour = 0 in the ini to skip it)");
+                continue;
+            }
             let storm = self.cfg.storm_kind;
             let Some(w) = self.weather.as_mut() else {
                 log!("key: the weather spells are not running (yet)");
@@ -463,7 +626,8 @@ impl Runtime {
         let persist = self.eng.persisting();
         let w = self.weather.as_ref();
         log!(
-            "status: game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
+            "status: rain at the camera {}, game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
+            self.eng.rain_now().map_or("-".to_string(), |r| format!("{r:.2}")),
             brain::hash_name(l.from),
             brain::hash_name(l.to),
             l.blend * 100.0,
@@ -512,6 +676,20 @@ impl Runtime {
             }
         }
 
+        if self.cfg.dev {
+            if let Some(r) = self.eng.rain_now() {
+                if (r - self.last_rain_logged).abs() >= 0.1 || (r == 0.0) != (self.last_rain_logged == 0.0) {
+                    dlog!("rain at the camera: {r:.2}");
+                    self.last_rain_logged = r;
+                }
+            }
+        }
+        if self.tour.is_some() && self.weather.is_some() {
+            if self.tour_tick(&look) {
+                return;
+            }
+        }
+        self.lightning(&look);
         let Some(w) = self.weather.as_mut() else { return };
         let act = w.tick(&look);
         let idle = w.idle;
