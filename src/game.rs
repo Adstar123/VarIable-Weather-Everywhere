@@ -256,6 +256,7 @@ pub mod id {
     pub const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
     pub const GET_GAME_TIMER: u64 = 0x582C_0998_B098_1713;
     pub const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
+    pub const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
     pub const GET_CLOCK_DAY_OF_MONTH: u64 = 0x3ABB_7F5A_20D0_2869;
     pub const GET_CLOCK_MONTH: u64 = 0x8615_4E53_D2BB_1703;
     pub const GET_CLOCK_YEAR: u64 = 0x73B5_B745_1EC9_235D;
@@ -270,10 +271,11 @@ pub mod id {
     pub const GET_IS_LOADING_SCREEN_ACTIVE: u64 = 0x6F9A_64F3_8E2B_40A7;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0xAD68_86E2_12DF_34E0;
 
-    pub const ALL: [(u64, &str); 16] = [
+    pub const ALL: [(u64, &str); 17] = [
         (PLAYER_PED_ID, "PLAYER_PED_ID"),
         (GET_GAME_TIMER, "GET_GAME_TIMER"),
         (GET_CLOCK_HOURS, "GET_CLOCK_HOURS"),
+        (GET_CLOCK_MINUTES, "GET_CLOCK_MINUTES"),
         (GET_CLOCK_DAY_OF_MONTH, "GET_CLOCK_DAY_OF_MONTH"),
         (GET_CLOCK_MONTH, "GET_CLOCK_MONTH"),
         (GET_CLOCK_YEAR, "GET_CLOCK_YEAR"),

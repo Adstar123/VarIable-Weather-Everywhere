@@ -8,19 +8,28 @@ On 1.0.2.1 the weather barely changes. The game picks each day's weather from a 
 season comes from the story chapter you've reached. Chapter 1 is a mostly clear winter, and on this
 build the story never moves the season on, so most playthroughs see sun, sun and more sun.
 
-This mod fixes that, without making you play further into the story:
+This mod fixes that, without making you play further into the story. The weather comes in
+**spells**, timed on the game's own clock:
 
-* **Seasons, not tied to the chapter.** Every in-game day (configurable) it hands the game's own
-  weather system a new season: winter, early or late spring, summer, or autumn, never the same
-  twice in a row. The game then plays Rockstar's own day patterns for that season. This is what the
-  VIper *Weather Fix* does, minus the chapter lock.
-* **Dynamic weather on top.** In free roam it also makes changes of its own, using a weather graph:
-  fair → clouds → overcast → showers → rain → thunder → storm, and back again. Each change blends
-  smoothly over a minute or so and is held until the next one. How often it changes, and how stormy
-  it gets, is set by `variance`.
-* **Story missions are left alone.** When a story mission starts, it hands the weather back to the
-  game so the mission plays with its own weather. It takes over again about 20 seconds after the
+* **Fair spells** take about 40% of the time (`fair_share`). The mod lets go completely and the
+  game plays its own chapter 1 weather, mostly sun and clear skies, as before.
+* **Unsettled spells** take the rest. This is the mod's own weather, never plain sun. Within a
+  spell it moves around freely, not in a line: clouds → overcast → thunder → rain → storm → rain →
+  overcast → storm... Nearby changes are likelier, but anything can follow anything. Some
+  unsettled spells are **storm systems** that stay on the stormy end (rain, thunder,
+  thunderstorms, a rare hurricane).
+* A spell lasts **4 to 48 in-game hours** (about 19 on average). Within an unsettled spell a weather
+  usually lasts an hour or a few, but sometimes half a day or more, storms most of all. So sun can
+  last up to about two days, and so can a storm. A fair spell is always followed by an unsettled
+  one, and one stretch of rain and storms never outlasts two days.
+* Every change blends smoothly over a minute or so.
+* **Story missions are left alone.** When a story mission starts, the mod hands the weather back
+  so the mission plays with its own weather. It takes over again about 20 seconds after the
   mission ends. Loading screens, fades and character switches pause it without undoing anything.
+
+Over 3,000 simulated in-game days at `variance = high` (`cargo run --release --example simulate`),
+the time comes out as: fair 40%, overcast 10%, rain 9%, dark overcast 8%, showers 7%, thunder 6%,
+clouds 6%, thunderstorms 5.5%, drizzle 5%, mist and fog 3%, hurricanes 0.4%.
 
 ## Install
 
@@ -39,31 +48,30 @@ Look there first if something seems off.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | `1` | `0` turns the whole mod off. |
-| `dynamic` | `1` | The mod's own weather changes. `0` = seasons only. |
-| `variance` | `high` | `low` (every 20–40 min, mostly fair), `medium` (10–20 min), `high` (5–12 min, rain and storms often), `extreme` (2–6 min, can jump straight to anything). |
-| `hurricanes` | `1` | A rare hurricane at `high` and `extreme`. |
-| `seasons` | `1` | A new season every `season_days` in-game days. |
-| `season_days` | `1` | In-game days between new seasons. |
+| `fair_share` | `40` | Percent of the time in fair spells (the game's own chapter 1 weather). |
+| `spell_hours_min` / `spell_hours_max` | `4` / `48` | How long a spell lasts, in in-game hours. |
+| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 2–6 h, few storm systems), `medium` (1.5–5 h), `high` (1–4 h, storm systems often), `extreme` (0.5–2.5 h, storm systems half the time). |
+| `hurricanes` | `1` | A rare hurricane in storm systems. |
 | `dev` | `0` | Development mode (below). |
 
 ## Development mode
 
-Set `dev = 1` to see it working straight away instead of waiting:
+Set `dev = 1` to see it working straight away instead of waiting in-game hours:
 
-* The weather changes every 40–80 seconds, with quick 10–15 second blends. `fast = 0` keeps
-  the normal pace.
-* A new season every `season_seconds` (180 by default).
+* With `fast = 1`, the mod's timing runs on a fast clock: an in-game hour lasts 10 real seconds,
+  so a typical spell lasts about 3 minutes. Blends take 8–12 seconds.
 * Keys (they work only while the game window is in front, and beep when pressed):
 
   | Key | |
   |---|---|
-  | Page Up | Change the weather now |
-  | Page Down | Blend to a storm now (`storm =` sets which weather) |
-  | Home | New season now |
-  | End | Dynamic weather off / on (off = the game's own weather) |
+  | Page Up | The next weather now (starts an unsettled spell if it was fair) |
+  | Page Down | A storm system now (`storm =` sets which weather it starts with) |
+  | Home | End the spell now (fair ↔ unsettled) |
+  | End | The mod off / on (off = the game's own weather) |
   | Delete | Write a status line to the log |
 
-* The log records the game's weather whenever it changes, plus a status line every 30 seconds.
+* The log records every spell and change, the game's weather whenever it changes, and a status
+  line every 30 seconds.
 
 Set `dev = 0` again for normal play.
 
@@ -89,14 +97,16 @@ Weather changes go through the game's own commands, each of which takes the game
 * The weather is handed back with `CLEAR_WEATHER_TYPE_PERSIST`, which blends back to the natural
   cycle.
 
-Seasons use `SET_SEASON_AND_CYCLE`, the command the game's own season script uses, with the
-(season, cycle) pairs it uses for chapters 1 to 5. Story missions are recognised by their
-controller script being in the script thread table.
+Spells are timed in in-game minutes, from the game's date and clock. A fair spell lets go and,
+with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
+winter season the save started on, or chapter 1's if it isn't on one. Story missions are
+recognised by their controller script being in the script thread table.
 
 Every call into the game is wrapped in structured exception handling (`src/guard.c`). A command
 that faults is logged instead of crashing the game, and after 20 faults the mod stops itself.
 
 The weather logic in `src/brain.rs` makes no game calls, so it is unit-tested: `cargo test`.
+`examples/simulate.rs` shows a timeline and the time shares over any number of in-game days.
 `examples/offline_check.rs` runs the binding and site checks against a `game_scarlett_master.exe`
 on disk without starting it.
 
@@ -115,9 +125,10 @@ This needs Rust (MSVC toolchain) and the Visual Studio C++ build tools (for MinH
 ## Credits
 
 * **VIper community Weather Fix** (GPL-3.0-or-later, github.com/viper-mods/mod-weather-fix): the
-  seasons approach, and the chapter season table it credits to the PS5 VI-Patch "Weather fix"
-  authors (ZiZc3, TaPiOn-, idarius). Its former v0.1 weather graph is the base of `brain.rs`, and
-  its notes on how 1.0.2.1 hands blends back to the cycle shaped how blends are driven here.
+  season commands, and the chapter season table it credits to the PS5 VI-Patch "Weather fix"
+  authors (ZiZc3, TaPiOn-, idarius). Its former v0.1 dynamic weather (mission handling, weather
+  kinds), and its notes on how 1.0.2.1 hands blends back to the cycle, shaped how blends are
+  driven and held here.
 * **VIper** (GPL-3.0-or-later, github.com/viper-community/viper): the verified 1.0.2.1 layout
   (engine sites, the weather and script thread tables, the mission controller's script hash) and
   the command signatures.

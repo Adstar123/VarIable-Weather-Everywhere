@@ -6,27 +6,24 @@ use crate::brain::{Kind, Variance};
 pub struct Config {
     /// The whole mod.
     pub enabled: bool,
-    /// Weather changes of its own on top of the game's.
-    pub dynamic: bool,
+    /// Percent of the time in fair spells (the game's own chapter 1 weather).
+    pub fair_share: u64,
+    /// In-game hours a spell lasts (min, max).
+    pub spell_hours_min: u64,
+    pub spell_hours_max: u64,
     pub variance: Variance,
     pub hurricanes: bool,
-    /// Hands the game a new season (not tied to the story chapter).
-    pub seasons: bool,
-    /// In-game days between new seasons.
-    pub season_days: u32,
-    /// Development: fast changes, hotkeys, a detailed log.
+    /// Development: fast clock, hotkeys, a detailed log.
     pub dev: bool,
-    /// With `dev`: seasons every this many real seconds (0: by days as usual).
-    pub dev_season_seconds: u64,
-    /// With `dev`: changes every minute or so instead of the variance's pace.
+    /// With `dev`: an in-game hour lasts 10 real seconds for the mod's timing.
     pub dev_fast: bool,
     /// Development keys (virtual-key codes).
     pub key_next: u32,
     pub key_storm: u32,
-    pub key_season: u32,
+    pub key_spell: u32,
     pub key_toggle: u32,
     pub key_status: u32,
-    /// What `key_storm` blends to.
+    /// What `key_storm` starts with.
     pub storm_kind: Kind,
 }
 
@@ -34,17 +31,16 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             enabled: true,
-            dynamic: true,
+            fair_share: 40,
+            spell_hours_min: 4,
+            spell_hours_max: 48,
             variance: Variance::High,
             hurricanes: true,
-            seasons: true,
-            season_days: 1,
             dev: false,
-            dev_season_seconds: 180,
             dev_fast: true,
             key_next: 0x21,   // Page Up
             key_storm: 0x22,  // Page Down
-            key_season: 0x24, // Home
+            key_spell: 0x24,  // Home
             key_toggle: 0x23, // End
             key_status: 0x2E, // Delete
             storm_kind: Kind::Thunderstorm,
@@ -55,53 +51,59 @@ impl Default for Config {
 pub const DEFAULT_INI: &str = "\
 ; VarIable Weather Everywhere
 ; Lines starting with ; are notes. Change a value, save, and restart the game.
+;
+; The weather comes in spells, timed on the game's clock:
+;   fair spells      the game's own chapter 1 weather (mostly sun), as before the mod
+;   unsettled spells the mod's weather: clouds, overcast, showers, rain, thunder and storms,
+;                    moving back and forth freely; some are storm systems that stay stormy
+; A spell lasts from spell_hours_min to spell_hours_max in-game hours (about a day on average).
 
 [weather]
 ; 1 = on, 0 = the whole mod off.
 enabled = 1
 
-; Weather changes of the mod's own in free roam (blended smoothly, handed back to the game
-; during story missions). 0 = only the seasons below.
-dynamic = 1
+; Percent of the time in fair spells. The rest is unsettled.
+fair_share = 40
 
-; How much the weather moves:
-;   low     = long fair spells, the odd shower (changes every 20 to 40 minutes)
-;   medium  = rain now and then, a storm once in a while (every 10 to 20 minutes)
-;   high    = rain and storms often (every 5 to 12 minutes)
-;   extreme = can jump to anything, storms a lot (every 2 to 6 minutes)
+; How long a spell lasts, in in-game hours.
+spell_hours_min = 4
+spell_hours_max = 48
+
+; How restless the unsettled spells are:
+;   low     = each weather lasts 2 to 6 hours, storm systems rare
+;   medium  = 1.5 to 5 hours, a storm system now and then
+;   high    = 1 to 4 hours, storm systems often
+;   extreme = 0.5 to 2.5 hours, storm systems half the time
+; Now and then one weather lasts much longer (up to two days), storms most of all.
 variance = high
 
-; 1 = a rare hurricane now and then (high and extreme only).
+; 1 = a rare hurricane in storm systems.
 hurricanes = 1
 
-; Hands the game's own weather system a new season (winter, spring, summer or autumn, each
-; with Rockstar's own day patterns) instead of leaving it on chapter 1's mostly clear winter.
-seasons = 1
-
-; In-game days between new seasons.
-season_days = 1
-
 [dev]
-; 1 = development mode: weather changes every minute or so, the keys below work, and
-; VarIableWeather.log says everything the mod sees and does. Turn it off for normal play.
+; 1 = development mode: the keys below work, VarIableWeather.log says everything the mod sees
+; and does, and (with fast = 1) the mod's timing runs on a fast clock. Turn it off for normal play.
 dev = 0
 
-; In development mode, a new season every this many real seconds (0 = by days as usual).
-season_seconds = 180
-
-; In development mode, quick changes (1) or the variance's own pace (0).
+; In development mode: an in-game hour lasts 10 real seconds for the mod's timing (1), or the
+; game's real clock (0).
 fast = 1
 
 ; Keys (development mode only). Names: PageUp, PageDown, Home, End, Delete, Insert,
 ; F1 to F12 (larp uses F5, F6, F8, F9 and F10), NumPad0 to NumPad9, or a hex code like 0x21.
+; next weather: the next weather now (starts an unsettled spell if it was fair)
+; storm:        a storm system now
+; new spell:    end the spell now (fair <-> unsettled)
+; toggle:       the mod off / on
+; status:       a status line in the log
 key_next_weather = PageUp
 key_storm = PageDown
-key_next_season = Home
+key_new_spell = Home
 key_toggle = End
 key_status = Delete
 
-; What the storm key blends to: Sunny, Clear, Misty, Fog, Clouds, Overcast, Dark overcast,
-; Drizzle, Shower, Rain, Thunder, Thunderstorm, Hurricane.
+; What the storm key starts with: Clouds, Overcast, Dark overcast, Drizzle, Shower, Rain,
+; Thunder, Thunderstorm, Hurricane, Misty, Fog.
 storm = Thunderstorm
 ";
 
@@ -157,20 +159,19 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
         let (k, v) = (k.trim().to_ascii_lowercase(), v.split(';').next().unwrap_or("").trim());
         let ok = match k.as_str() {
             "enabled" => flag(v).map(|b| c.enabled = b).is_some(),
-            "dynamic" => flag(v).map(|b| c.dynamic = b).is_some(),
+            "fair_share" => v.parse::<u64>().ok().filter(|&p| p <= 100).map(|p| c.fair_share = p).is_some(),
+            "spell_hours_min" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_hours_min = h).is_some(),
+            "spell_hours_max" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_hours_max = h).is_some(),
             "variance" => Variance::parse(v).map(|x| c.variance = x).is_some(),
             "hurricanes" => flag(v).map(|b| c.hurricanes = b).is_some(),
-            "seasons" => flag(v).map(|b| c.seasons = b).is_some(),
-            "season_days" => v.parse::<u32>().ok().filter(|&d| (1..=365).contains(&d)).map(|d| c.season_days = d).is_some(),
             "dev" => flag(v).map(|b| c.dev = b).is_some(),
-            "season_seconds" => v.parse::<u64>().ok().map(|s| c.dev_season_seconds = s).is_some(),
             "fast" => flag(v).map(|b| c.dev_fast = b).is_some(),
             "key_next_weather" => key_code(v).map(|x| c.key_next = x).is_some(),
             "key_storm" => key_code(v).map(|x| c.key_storm = x).is_some(),
-            "key_next_season" => key_code(v).map(|x| c.key_season = x).is_some(),
+            "key_new_spell" => key_code(v).map(|x| c.key_spell = x).is_some(),
             "key_toggle" => key_code(v).map(|x| c.key_toggle = x).is_some(),
             "key_status" => key_code(v).map(|x| c.key_status = x).is_some(),
-            "storm" => Kind::parse(v).map(|x| c.storm_kind = x).is_some(),
+            "storm" => Kind::parse(v).filter(|k| !k.is_fair()).map(|x| c.storm_kind = x).is_some(),
             _ => {
                 problems.push(format!("line {}: unknown setting \"{k}\"", n + 1));
                 true
@@ -179,6 +180,10 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
         if !ok {
             problems.push(format!("line {}: \"{v}\" is not a value {k} takes; kept the default", n + 1));
         }
+    }
+    if c.spell_hours_max < c.spell_hours_min {
+        problems.push(format!("spell_hours_max ({}) is below spell_hours_min ({}): using {} for both", c.spell_hours_max, c.spell_hours_min, c.spell_hours_min));
+        c.spell_hours_max = c.spell_hours_min;
     }
     c
 }
@@ -204,13 +209,13 @@ mod tests {
     fn values_are_read() {
         let mut p = Vec::new();
         let c = parse(
-            "[weather]\nvariance = Extreme ; storms\nseasons=0\nseason_days = 3\n[dev]\ndev = 1\nkey_storm = F7\nstorm = rain\nkey_next_weather=0x6B\n",
+            "[weather]\nvariance = Extreme ; storms\nfair_share=25\nspell_hours_max = 72\n[dev]\ndev = 1\nkey_storm = F7\nstorm = rain\nkey_next_weather=0x6B\n",
             &mut p,
         );
         assert!(p.is_empty(), "{p:?}");
         assert_eq!(c.variance, Variance::Extreme);
-        assert!(!c.seasons);
-        assert_eq!(c.season_days, 3);
+        assert_eq!(c.fair_share, 25);
+        assert_eq!(c.spell_hours_max, 72);
         assert!(c.dev);
         assert_eq!(c.key_storm, 0x76);
         assert_eq!(c.storm_kind, Kind::Rain);
@@ -220,10 +225,15 @@ mod tests {
     #[test]
     fn bad_values_keep_defaults_and_say_so() {
         let mut p = Vec::new();
-        let c = parse("variance = wild\nseason_days = 0\nfoo = 1\nnonsense\n", &mut p);
+        let c = parse("variance = wild\nfair_share = 140\nfoo = 1\nnonsense\nstorm = sunny\n", &mut p);
         assert_eq!(c.variance, Variance::High);
-        assert_eq!(c.season_days, 1);
-        assert_eq!(p.len(), 4, "{p:?}");
+        assert_eq!(c.fair_share, 40);
+        assert_eq!(c.storm_kind, Kind::Thunderstorm);
+        assert_eq!(p.len(), 5, "{p:?}");
+        let mut p = Vec::new();
+        let c = parse("spell_hours_min = 10\nspell_hours_max = 5\n", &mut p);
+        assert_eq!((c.spell_hours_min, c.spell_hours_max), (10, 10));
+        assert_eq!(p.len(), 1);
     }
 
     #[test]
