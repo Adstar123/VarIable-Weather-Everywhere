@@ -271,8 +271,11 @@ pub mod id {
     pub const GET_IS_LOADING_SCREEN_ACTIVE: u64 = 0x6F9A_64F3_8E2B_40A7;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0xAD68_86E2_12DF_34E0;
     pub const FORCE_LIGHTNING_FLASH: u64 = 0xAEF0_5F7F_C962_4A4D;
+    /// `(u32 flag) -> bool`: the read-only story flag lookup (not 0x622C67FF3C2BDB16, which
+    /// removes flags).
+    pub const IS_STORY_FLAG_SET: u64 = 0xD0D3_FDB7_0A5F_EE95;
 
-    pub const ALL: [(u64, &str); 18] = [
+    pub const ALL: [(u64, &str); 19] = [
         (PLAYER_PED_ID, "PLAYER_PED_ID"),
         (GET_GAME_TIMER, "GET_GAME_TIMER"),
         (GET_CLOCK_HOURS, "GET_CLOCK_HOURS"),
@@ -291,6 +294,7 @@ pub mod id {
         (GET_IS_LOADING_SCREEN_ACTIVE, "GET_IS_LOADING_SCREEN_ACTIVE"),
         (IS_PLAYER_SWITCH_IN_PROGRESS, "IS_PLAYER_SWITCH_IN_PROGRESS"),
         (FORCE_LIGHTNING_FLASH, "FORCE_LIGHTNING_FLASH"),
+        (IS_STORY_FLAG_SET, "IS_STORY_FLAG_SET"),
     ];
 }
 

@@ -53,7 +53,7 @@ pub struct Runtime {
     possible: bool,
     pub weather: Option<brain::Engine>,
     pub index: HashMap<Kind, i32>,
-    /// The season fair spells put the game on: the save's own winter, else chapter 1's.
+    /// The season fair spells put the game on: the chapter reached's.
     fair_season: Option<Season>,
     data_ready: bool,
     last_data_check: u64,
@@ -147,7 +147,7 @@ impl Runtime {
         self.possible = can_step && can_hold && can_clear && can_check && can_clock;
         if self.possible {
             log!(
-                "weather spells: {}% fair (the game's own chapter 1 weather), the rest unsettled; spells of {} to {} in-game hours; variance {}{}",
+                "weather spells: {}% fair (the game's own weather for the chapter reached), the rest unsettled; spells of {} to {} in-game hours; variance {}{}",
                 self.cfg.fair_share,
                 self.cfg.spell_hours_min,
                 self.cfg.spell_hours_max,
@@ -217,18 +217,15 @@ impl Runtime {
                 log!("  preset {gi}{}: {}", if Some(*p) == rain_preset { " (am_rain's)" } else { "" }, v.join(", "));
             }
         }
-        // Fair spells: the save's own winter if it is on one (what chapter 1 has shown it), else
-        // chapter 1's.
-        self.fair_season = if season == brain::WINTER {
-            Some(Season { season, cycle, name: brain::season_name(season, cycle) })
-        } else {
-            Some(brain::CHAPTER_ONE)
-        };
+        // Fair spells: the season of the chapter the save has reached (the game's own weather for
+        // where you are in the story).
+        self.fair_season = self.chapter_season(season, cycle);
         log!(
             "the save is on {} ({season:#010x}/{cycle:#010x}); fair spells use {}",
             brain::season_name(season, cycle),
-            self.fair_season.map_or("-", |s| s.name)
+            self.fair_season.map_or("the game's season as it is (no chapter reached yet)", |s| s.name)
         );
+        self.ensure_fair_season();
         let mut available = Vec::new();
         for k in Kind::ALL {
             if let Some(i) = self.eng.weather_index(k.hash()) {
@@ -474,8 +471,30 @@ impl Runtime {
         }
     }
 
-    /// Puts the game on the fair season if it isn't on it.
+    /// The season of the chapter the save has reached (`None` before chapter 1).
+    fn chapter_season(&mut self, season: u32, cycle: u32) -> Option<Season> {
+        let can_read = self.n.has(id::IS_STORY_FLAG_SET);
+        let n = &mut self.n;
+        let found = brain::chapter_season(
+            // SAFETY: (u32 flag) -> bool: the read-only lookup.
+            |flag| can_read && unsafe { n.call(id::IS_STORY_FLAG_SET, &[u32_arg(flag)]) }.is_some_and(|r| r[0] & 0xFF != 0),
+            season,
+            cycle,
+        );
+        found.map(|(_, s)| s)
+    }
+
+    /// Puts the game on the season of the chapter reached, if it isn't on it.
     fn ensure_fair_season(&mut self) {
+        let (s0, c0) = self.season();
+        if s0 != 0 {
+            if let Some(now) = self.chapter_season(s0, c0) {
+                if self.fair_season != Some(now) {
+                    log!("chapter season: {}", now.name);
+                }
+                self.fair_season = Some(now);
+            }
+        }
         let Some(want) = self.fair_season else { return };
         if !self.n.has(id::SET_SEASON_AND_CYCLE) {
             return;

@@ -3,7 +3,7 @@
 //! The weather comes in **spells**, timed on the game's clock:
 //!
 //! * **Fair spells** (`fair_share` of the time, 40% by default): the mod lets go and the game plays
-//!   its own chapter 1 weather (its winter season: mostly sun and clear skies, as before the mod).
+//!   its own weather for the chapter reached (its season: in chapter 1 a mostly clear winter).
 //! * **Unsettled spells** (the rest): the mod's own weather, never plain sun. Within a spell the
 //!   weather moves around freely: clouds, overcast, showers, rain, thunder, storms, back to rain,
 //!   back to storms... Nearby changes are likelier, but any change can happen. A *mixed* spell
@@ -321,7 +321,7 @@ pub const fn foggy_hour(hour: u32) -> bool {
 /// The kind of spell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpellKind {
-    /// The game's own chapter 1 weather (mostly sun).
+    /// The game's own weather for the chapter reached.
     Fair,
     /// The mod's weather over its whole range.
     Mixed,
@@ -332,7 +332,7 @@ pub enum SpellKind {
 impl SpellKind {
     pub const fn name(self) -> &'static str {
         match self {
-            SpellKind::Fair => "fair (the game's own chapter 1 weather)",
+            SpellKind::Fair => "fair (the game's own weather for your chapter)",
             SpellKind::Mixed => "unsettled",
             SpellKind::StormSystem => "storm system",
         }
@@ -521,8 +521,8 @@ pub enum Act {
     Hold(Kind),
     /// Let go: the game's own weather (or the mission's) again.
     Release,
-    /// A fair spell starts: the game's own chapter 1 weather. Let go if we held, and put the game
-    /// back on its chapter 1 season.
+    /// A fair spell starts: the game's own weather. Let go if we held, and put the game on the
+    /// season of the chapter reached.
     Fair { release: bool },
 }
 
@@ -925,8 +925,29 @@ pub const SEASONS: [Season; 5] = [
     Season { season: AUTUMN, cycle: 0xB0F3_4E0C, name: "Autumn (chapter 5)" },
 ];
 
-/// Chapter 1's season: the fair spells' weather when the save isn't on a winter already.
+/// Chapter 1's season.
 pub const CHAPTER_ONE: Season = SEASONS[0];
+
+/// The story flag set when each chapter is reached (latest first), and that chapter's season:
+/// the table the game's own season script uses (as VIper's Weather Fix found it).
+pub const CHAPTER_FLAGS: [(u32, u8, Season); 5] = [
+    (0x9817_5B29, 5, SEASONS[4]),
+    (0x47B0_3A5C, 4, SEASONS[3]),
+    (0x35C1_167E, 3, SEASONS[2]),
+    (0x63F7_F2EB, 2, SEASONS[1]),
+    (0x0161_2DBB, 1, SEASONS[0]),
+];
+
+/// The chapter reached and its season: the furthest chapter whose flag `is_set` says is set,
+/// else the chapter whose season the game is on, else `None` (before chapter 1, or a season of
+/// a mission's own).
+pub fn chapter_season(mut is_set: impl FnMut(u32) -> bool, season: u32, cycle: u32) -> Option<(u8, Season)> {
+    CHAPTER_FLAGS
+        .iter()
+        .find(|(flag, _, _)| is_set(*flag))
+        .or_else(|| CHAPTER_FLAGS.iter().find(|(_, _, s)| s.season == season && s.cycle == cycle))
+        .map(|&(_, n, s)| (n, s))
+}
 
 pub fn season_name(season: u32, cycle: u32) -> &'static str {
     if let Some(s) = SEASONS.iter().find(|s| s.season == season && s.cycle == cycle) {
@@ -1332,6 +1353,19 @@ mod tests {
             Act::Step { to, .. } => assert_eq!(to, Kind::Hurricane),
             a => panic!("{a:?}"),
         }
+    }
+
+    #[test]
+    fn the_chapter_decides_the_fair_season() {
+        // Chapter 3 reached (flags of 1 to 3 set), the save stuck on chapter 1's winter: spring.
+        let set = [0x0161_2DBB, 0x63F7_F2EB, 0x35C1_167E];
+        let (n, s) = chapter_season(|f| set.contains(&f), WINTER, 0xD74C_17E3).unwrap();
+        assert_eq!((n, s.season, s.cycle), (3, SPRING, 0x6F9D_6D8A));
+        // No flags readable: the chapter whose season it is on.
+        let (n, _) = chapter_season(|_| false, SUMMER, 0xE402_EEEA).unwrap();
+        assert_eq!(n, 4);
+        // Before chapter 1 (start-up winter cycle): nothing to set.
+        assert_eq!(chapter_season(|_| false, WINTER, 0xB0DC_B669), None);
     }
 
     #[test]

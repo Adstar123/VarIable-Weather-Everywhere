@@ -14,7 +14,8 @@ This mod fixes that, without making you play further into the story. The weather
 **spells**, timed on the game's own clock:
 
 * **Fair spells** take about 40% of the time (`fair_share`). The mod lets go completely and the
-  game plays its own chapter 1 weather, mostly sun and clear skies, as before.
+  game plays its own weather for the chapter you've reached (in chapter 1, mostly sun and clear
+  skies), as before.
 * **Unsettled spells** take the rest. This is the mod's own weather, never plain sun. Within a
   spell it moves around freely, not in a line: clouds → overcast → thunder → rain → storm → rain →
   overcast → storm... Nearby changes are likelier, but anything can follow anything. Some
@@ -75,7 +76,7 @@ doesn't) for you under VODKA, please open an issue with your `VarIableWeather.lo
 | Setting | Default | |
 |---|---|---|
 | `enabled` | `1` | `0` turns the whole mod off. |
-| `fair_share` | `40` | Percent of the time in fair spells (the game's own chapter 1 weather). |
+| `fair_share` | `40` | Percent of the time in fair spells (the game's own weather for your chapter). |
 | `spell_hours_min` / `spell_hours_max` | `4` / `48` | How long a spell lasts, in in-game hours. |
 | `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 3–8 h, few storm systems), `medium` (2.5–7 h), `high` (2–6 h, storm systems often), `extreme` (1.5–4 h, storm systems half the time). |
 | `hurricanes` | `1` | A rare hurricane in storm systems. |
@@ -131,7 +132,8 @@ Weather changes go through the game's own commands, each of which takes the game
 
 Spells are timed in in-game minutes, from the game's date and clock. A fair spell lets go and,
 with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
-winter season the save started on, or chapter 1's if it isn't on one. Story missions are
+season of the chapter the save has reached (from the game's story flags, read with the read-only
+`IS_STORY_FLAG_SET`), as the game's own season script would. Story missions are
 recognised by their controller script being in the script thread table.
 
 Every call into the game is wrapped in structured exception handling (`src/guard.c`). A command

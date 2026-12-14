@@ -6,7 +6,7 @@ use crate::brain::{Kind, Variance};
 pub struct Config {
     /// The whole mod.
     pub enabled: bool,
-    /// Percent of the time in fair spells (the game's own chapter 1 weather).
+    /// Percent of the time in fair spells (the game's own weather for the chapter reached).
     pub fair_share: u64,
     /// In-game hours a spell lasts (min, max).
     pub spell_hours_min: u64,
@@ -59,7 +59,7 @@ pub const DEFAULT_INI: &str = "\
 ; Lines starting with ; are notes. Change a value, save, and restart the game.
 ;
 ; The weather comes in spells, timed on the game's clock:
-;   fair spells      the game's own chapter 1 weather (mostly sun), as before the mod
+;   fair spells      the game's own weather for your chapter (in chapter 1, mostly sun), as before
 ;   unsettled spells the mod's weather: clouds, overcast, showers, rain, thunder and storms,
 ;                    moving back and forth freely; some are storm systems that stay stormy
 ; A spell lasts from spell_hours_min to spell_hours_max in-game hours (about a day on average).
