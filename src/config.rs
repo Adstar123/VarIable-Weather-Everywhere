@@ -13,6 +13,8 @@ pub struct Config {
     pub spell_hours_max: u64,
     pub variance: Variance,
     pub hurricanes: bool,
+    /// One weather all the time instead of spells.
+    pub force: Option<Kind>,
     /// Development: fast clock, hotkeys, a detailed log.
     pub dev: bool,
     /// With `dev`: an in-game hour lasts 60 real seconds for the mod's timing.
@@ -38,6 +40,7 @@ impl Default for Config {
             spell_hours_max: 48,
             variance: Variance::High,
             hurricanes: true,
+            force: None,
             dev: false,
             dev_fast: true,
             dev_tour: false,
@@ -83,6 +86,11 @@ variance = high
 
 ; 1 = a rare hurricane in storm systems.
 hurricanes = 1
+
+; One weather all the time instead of the spells, e.g. force = Hurricane (or Tropical storm,
+; Thunderstorm, Rain...). It blends in over 15 s and takes a couple of minutes to roll over you.
+; Story missions still get their own weather. none = the spells as usual.
+force = none
 
 [dev]
 ; 1 = development mode: the keys below work, VarIableWeather.log says everything the mod sees
@@ -172,6 +180,14 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
             "spell_hours_max" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_hours_max = h).is_some(),
             "variance" => Variance::parse(v).map(|x| c.variance = x).is_some(),
             "hurricanes" => flag(v).map(|b| c.hurricanes = b).is_some(),
+            "force" => {
+                if v.eq_ignore_ascii_case("none") || v.is_empty() || v == "0" {
+                    c.force = None;
+                    true
+                } else {
+                    Kind::parse(v).map(|k| c.force = Some(k)).is_some()
+                }
+            }
             "dev" => flag(v).map(|b| c.dev = b).is_some(),
             "fast" => flag(v).map(|b| c.dev_fast = b).is_some(),
             "tour" => flag(v).map(|b| c.dev_tour = b).is_some(),

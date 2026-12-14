@@ -560,6 +560,9 @@ pub const MAX_STORMY_MIN: i64 = 48 * 60;
 /// A weather that would end this close to its spell's end runs to the end instead (in-game minutes).
 pub const MIN_TAIL_MIN: i64 = 60;
 
+/// A forced weather blends in over this long (real ms).
+pub const FORCED_BLEND_MS: u64 = 15_000;
+
 /// After a mission, this long (real ms) before the engine takes the weather again.
 pub const SETTLE_MS: u64 = 20_000;
 /// A clock this far behind the last look: a save was loaded (or the clock was set back).
@@ -586,6 +589,8 @@ pub struct Engine {
     stormy_since: Option<i64>,
     pub changes: u32,
     pub spells: u32,
+    /// One weather held all the time instead of spells (the `force` setting).
+    pub forced: Option<Kind>,
 }
 
 impl Engine {
@@ -606,6 +611,7 @@ impl Engine {
             stormy_since: None,
             changes: 0,
             spells: 0,
+            forced: None,
         }
     }
 
@@ -820,6 +826,30 @@ impl Engine {
             return Act::Nothing;
         }
         self.idle = Idle::Running;
+
+        // A forced weather: blend to it once (quickly), then keep holding it.
+        if let Some(k) = self.forced {
+            if let Some(b) = self.blend {
+                let t = l.now_ms.saturating_sub(b.start_ms) as f32 / b.len_ms as f32;
+                if t >= 1.0 {
+                    self.blend = None;
+                    self.held = Some(b.to);
+                    self.changes += 1;
+                    return Act::Hold(b.to);
+                }
+                return Act::Step { from: b.from, to: b.to, t: t.clamp(0.0, 1.0), len_ms: b.len_ms };
+            }
+            if self.held == Some(k) && !matches!(l.holder, Holder::Nobody | Holder::Other) {
+                return Act::Nothing;
+            }
+            self.held = None;
+            self.current = Some(k);
+            self.current_end_min = i64::MAX;
+            let from = l.shown();
+            let len = FORCED_BLEND_MS;
+            self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len });
+            return Act::Step { from, to: k, t: 0.0, len_ms: len };
+        }
 
         // A new spell when there is none or it is over.
         let spell = match self.spell {
@@ -1281,6 +1311,27 @@ mod tests {
         assert_eq!(e.set_on(false, &look(60, 6, false, Holder::Us)), Act::Release);
         assert_eq!(e.set_on(true, &look(70, 7, false, Holder::Nobody)), Act::Nothing);
         assert!(e.spell.is_none());
+    }
+
+    #[test]
+    fn a_forced_weather_is_held_and_comes_back() {
+        let mut e = Engine::new(tuning(Variance::High), 1, Kind::ALL.to_vec());
+        e.forced = Some(Kind::Hurricane);
+        match e.tick(&look(0, 0, false, Holder::Nobody)) {
+            Act::Step { to, len_ms, .. } => assert_eq!((to, len_ms), (Kind::Hurricane, FORCED_BLEND_MS)),
+            a => panic!("{a:?}"),
+        }
+        assert_eq!(e.tick(&look(FORCED_BLEND_MS, 10_000, false, Holder::Nobody)), Act::Hold(Kind::Hurricane));
+        // Days later it is still the hurricane.
+        assert_eq!(e.tick(&look(FORCED_BLEND_MS + 10, 100_000, false, Holder::Us)), Act::Nothing);
+        // A mission lets go; afterwards the hurricane comes back.
+        assert_eq!(e.tick(&look(FORCED_BLEND_MS + 20, 100_001, true, Holder::Us)), Act::Release);
+        let t = FORCED_BLEND_MS + 100_000;
+        e.tick(&look(t, 100_100, false, Holder::Other));
+        match e.tick(&look(t + SETTLE_MS, 100_200, false, Holder::Other)) {
+            Act::Step { to, .. } => assert_eq!(to, Kind::Hurricane),
+            a => panic!("{a:?}"),
+        }
     }
 
     #[test]

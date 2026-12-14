@@ -250,7 +250,16 @@ impl Runtime {
                 (self.cfg.spell_hours_min, self.cfg.spell_hours_max),
                 self.fast(),
             );
-            self.weather = Some(brain::Engine::new(tuning, self.seed, available));
+            let mut engine = brain::Engine::new(tuning, self.seed, available);
+            if let Some(k) = self.cfg.force {
+                if engine.available.contains(&k) {
+                    engine.forced = Some(k);
+                    log!("force = {}: holding it all the time instead of the spells", k.name());
+                } else {
+                    log!("force = {}: not in this game, the spells run instead", k.name());
+                }
+            }
+            self.weather = Some(engine);
             log!("weather spells: running");
             if self.cfg.dev && self.cfg.dev_tour && self.eng.rain.is_some() {
                 self.tour = Some(Tour { step: 0, started: 0, held: false, samples: Vec::new(), results: Vec::new() });
