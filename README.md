@@ -51,6 +51,23 @@ To uninstall, delete the two files. Your saves keep whatever season they were la
 `VarIableWeather.log`, written next to the DLL, says what the mod found and everything it changes.
 Look there first if something seems off.
 
+### Under VODKA (untested, should work)
+
+VODKA is a fork of the same larp code, so the mod should work the same way. This is a best guess
+from VODKA's source: it hasn't been tested under VODKA yet. Two things differ:
+
+* **The mods folder is beside `vodka.exe`**, not beside a `bin` folder: put both files in
+  `<your VODKA folder>\mods` (create it if it isn't there). VODKA's launcher can also point at
+  another mods folder (`LARP_MODS_DIR`); then use that one.
+* **Leave VODKA's own "Weather Fix" toggle off** (it is off by default). When on, VODKA hooks the
+  game's weather update and its "clear held weather" function to run its own weather progression,
+  which would fight this mod. With it on, this mod logs that a site did not match and carries on,
+  but the two will pull the weather in different directions.
+
+Everything else is the same: the game image is named the same way, the script commands are found
+the same way, and the settings file and `VarIableWeather.log` sit next to the DLL. If it works (or
+doesn't) for you under VODKA, please open an issue with your `VarIableWeather.log`.
+
 ## Settings (`VarIableWeather.ini`)
 
 | Setting | Default | |
