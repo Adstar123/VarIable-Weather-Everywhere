@@ -28,7 +28,7 @@ This mod fixes that, without making you play further into the story. The weather
   so the mission plays with its own weather. It takes over again about 20 seconds after the
   mission ends. Loading screens, fades and character switches pause it without undoing anything.
 
-GTA VI's weather drifts across the map: after a change, the new clouds and rain form nearby and
+The games weather drifts across the map: after a change, the new clouds and rain form nearby and
 roll over you within a couple of real minutes. A tour of the rain and storm types (development
 mode, `tour = 1`) measured the rain reaching the camera: `am_tropical_storm` and `am_hurricane`
 about 1.0, `am_thunder_storm` up to 0.5 as it arrived, `am_drizzle` a light 0.05, while rain,
@@ -129,7 +129,7 @@ on disk without starting it.
 cargo test --release
 cargo build --release          # target\release\VarIableWeather.dll
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1   # dist\ with the files to copy
-cargo run --release --example offline_check -- "G:\GTA6.Xbox.v1.0.2.1\game_scarlett_master.exe"
+cargo run --release --example offline_check -- "G:\game_scarlett_master.exe"
 ```
 
 This needs Rust (MSVC toolchain) and the Visual Studio C++ build tools (for MinHook and
