@@ -595,7 +595,7 @@ impl Engine {
 
     /// The name hashes of the running script threads (`None`: the table can't be read).
     pub fn running_scripts(&self) -> Option<Vec<u32>> {
-        // GtaThread fields (VIper's layout): name hash, state (1 to 3 while running), id.
+        // Script thread fields (VIper's layout): name hash, state (1 to 3 while running), id.
         const NAME_HASH: usize = 0x2B8;
         const STATE: usize = 836;
         const ID: usize = 840;

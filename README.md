@@ -138,7 +138,7 @@ This needs Rust (MSVC toolchain) and the Visual Studio C++ build tools (for MinH
 ## Credits
 
 * **VIper community Weather Fix** (GPL-3.0-or-later, github.com/viper-mods/mod-weather-fix): the
-  season commands, and the chapter season table it credits to the PS5 VI-Patch "Weather fix"
+  season commands, and the chapter season table it credits to the authors of a PS5 "Weather fix" patch
   authors (ZiZc3, TaPiOn-, idarius). Its former v0.1 dynamic weather (mission handling, weather
   kinds), and its notes on how 1.0.2.1 hands blends back to the cycle, shaped how blends are
   driven and held here.

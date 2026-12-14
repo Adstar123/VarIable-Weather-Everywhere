@@ -17,7 +17,7 @@
 //!
 //! The weather kinds, their hashes and the mission handling follow the VIper community Weather
 //! Fix (GPL-3.0-or-later); its chapter 1 season pair is the one the game's own season script uses
-//! (found by the PS5 VI-Patch "Weather fix" authors: ZiZc3, TaPiOn-, idarius).
+//! (found by the authors of a PS5 "Weather fix" patch: ZiZc3, TaPiOn-, idarius).
 
 /// Weather type name hashes (joaat), as the game's data names them.
 pub mod hash {

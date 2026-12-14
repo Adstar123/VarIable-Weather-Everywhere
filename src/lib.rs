@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-//! VarIable Weather Everywhere: more, and more varied, weather for GTA VI (Xbox Series build
+//! VarIable Weather Everywhere: more, and more varied, weather for the game (Xbox Series build
 //! 1.0.2.1) running under larp and its forks. A plain DLL for larp's `mods` folder: no launcher,
 //! no script hook, no menu.
 //!
