@@ -75,7 +75,7 @@ doesn't) for you under VODKA, please open an issue with your `VarIableWeather.lo
 
 This needs a PengVIn with native mods.
 
-1. Copy the `VarIableWeather` folder (`libVarIableWeather.so`, `mod.toml` and
+1. Unpack `VarIableWeather-<version>-pengvin.zip` and copy the `VarIableWeather` folder (`libVarIableWeather.so`, `mod.toml` and
    `VarIableWeather.ini`) into your mods folder.
 2. Turn the mod on in **PengVIn Launcher → Mods** (new mods start off), then start the game.
 
@@ -173,7 +173,8 @@ This needs Rust (MSVC toolchain) and the Visual Studio C++ build tools (for MinH
 `guard.c`).
 
 On Linux it needs only Rust. `scripts/package.sh` tests, builds `target/release/libVarIableWeather.so`
-and puts the folder to copy in `dist/`.
+and puts the folder to copy in `dist/`. `.github/workflows/pengvin.yml` does the same for each
+published release and adds the ZIP to it.
 
 ## Credits
 

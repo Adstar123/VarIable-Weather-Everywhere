@@ -6,6 +6,8 @@ cargo test --release
 cargo build --release
 out=dist/VarIableWeather
 mkdir -p "$out"
-cp target/release/libVarIableWeather.so mod.toml VarIableWeather.ini README.md "$out"
+cp target/release/libVarIableWeather.so VarIableWeather.ini README.md "$out"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+sed "s/^version = .*/version = \"$version\"/" mod.toml >"$out/mod.toml"
 cp LICENSE "$out/LICENSE.txt"
 sha256sum "$out/libVarIableWeather.so"
