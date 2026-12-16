@@ -3,16 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-
 use crate::brain::{self, Act, Holder, Kind, Look, Season, SpellKind};
 use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
-use crate::{dlog, log};
+use crate::{dlog, log, os};
 
 /// The story-mission controller script: loaded while a story mission runs (VIper's finding).
 const MISSION_CONTROLLER: u32 = 0xB63F_E7D7;
@@ -278,7 +272,7 @@ impl Runtime {
         // SAFETY: on the tick (a game script thread); no arguments.
         match unsafe { self.n.u32(id::GET_GAME_TIMER, &[]) } {
             Some(t) => t as u64,
-            None => unsafe { GetTickCount64() },
+            None => os::ticks_ms(),
         }
     }
 
@@ -596,24 +590,16 @@ impl Runtime {
 
     fn keys(&mut self, look: &Look) {
         // Only while the game is in front.
-        // SAFETY: plain window queries.
-        let front = unsafe {
-            let w = GetForegroundWindow();
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(w, &mut pid);
-            !w.is_null() && pid == GetCurrentProcessId()
-        };
+        let front = os::game_in_front();
         let codes = [self.cfg.key_next, self.cfg.key_storm, self.cfg.key_spell, self.cfg.key_toggle, self.cfg.key_status];
         for (i, &vk) in codes.iter().enumerate() {
-            // SAFETY: a key state query.
-            let down = front && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
+            let down = front && os::key_down(vk);
             let pressed = down && !self.keys_down[i];
             self.keys_down[i] = down;
             if !pressed {
                 continue;
             }
-            // SAFETY: a system sound.
-            unsafe { MessageBeep(0) };
+            os::key_taken();
             if i == 4 {
                 self.status(look);
                 continue;

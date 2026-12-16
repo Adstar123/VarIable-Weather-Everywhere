@@ -1,0 +1,205 @@
+//! The Linux library: a native mod for PengVIn. Its host loads the `.so` before the game starts,
+//! calls [`pengvin_mod_entry`], then [`tick`] every frame on the game's script thread, so there is
+//! no thread of our own, no search for the image and no detour here.
+//!
+//! The tables below are the part of PengVIn's mod ABI v1 this mod uses. The ABI only ever grows at
+//! the end; what is skipped is kept as reserved space.
+
+use std::path::PathBuf;
+use std::panic::catch_unwind;
+use std::sync::{Mutex, OnceLock};
+
+use crate::config::Config;
+use crate::{NAME, VERSION, game, hook, log};
+
+const ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Utf8 {
+    data: *const u8,
+    len: usize,
+}
+
+impl Utf8 {
+    fn new(s: &str) -> Utf8 {
+        Utf8 { data: s.as_ptr(), len: s.len() }
+    }
+
+    /// # Safety
+    /// The view is readable (the host's own strings are, for as long as the mod runs).
+    unsafe fn text(&self) -> Option<&str> {
+        if self.data.is_null() || self.len == 0 {
+            return None;
+        }
+        // SAFETY: as the caller vouches.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(self.data, self.len) }).ok()
+    }
+}
+
+#[repr(C)]
+pub struct NativesApi {
+    _resolve: usize,
+    pub exists: extern "C" fn(id: u64) -> bool,
+    pub invoke: unsafe extern "C" fn(id: u64, args: *const u64, argc: usize, ret: *mut u64, retc: usize) -> bool,
+    _script_thread: [usize; 2],
+}
+
+#[repr(C)]
+pub struct MemoryApi {
+    pub read: unsafe extern "C" fn(addr: usize, out: *mut u8, len: usize) -> bool,
+    _write_to_find: [usize; 3],
+    pub call_win64:
+        unsafe extern "C" fn(f: usize, args: *const u64, argc: usize, rax: *mut u64, signal: *mut u32) -> bool,
+    _threads: [usize; 2],
+}
+
+#[repr(C)]
+pub struct InputApi {
+    _ctx_to_block: [usize; 3],
+    pub is_key_down: extern "C" fn(vk: u8) -> bool,
+    _pads_and_pointer: [usize; 4],
+    pub window_focused: extern "C" fn() -> bool,
+}
+
+#[repr(C)]
+pub struct HostApi {
+    abi_version: u32,
+    size: u32,
+    title_base: usize,
+    title_image_size: u32,
+    title_timestamp: u32,
+    _mod_id: Utf8,
+    _data_dir: Utf8,
+    ctx: usize,
+    log: unsafe extern "C" fn(ctx: usize, level: u8, msg: Utf8),
+    toast: unsafe extern "C" fn(ctx: usize, msg: Utf8, ms: u32),
+    _actions_config: [u8; 128],
+    pub natives: NativesApi,
+    pub memory: MemoryApi,
+    _hooks: [u8; 64],
+    pub input: InputApi,
+    _audio_events_world: [u8; 264],
+    mod_dir: Utf8,
+}
+
+#[repr(C)]
+pub struct ModCallbacks {
+    size: u32,
+    user: usize,
+    tick: Option<unsafe extern "C" fn(user: usize, frame: u32, dt: f64, player_ready: bool)>,
+    _overlay_and_input: [usize; 4],
+    shutdown: Option<unsafe extern "C" fn(user: usize)>,
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(HostApi, log) == 64);
+    assert!(offset_of!(HostApi, natives) == 208);
+    assert!(offset_of!(HostApi, memory) == 248);
+    assert!(offset_of!(HostApi, input) == 368);
+    assert!(offset_of!(HostApi, mod_dir) == 704);
+    assert!(size_of::<HostApi>() == 720);
+    assert!(offset_of!(ModCallbacks, tick) == 16);
+    assert!(offset_of!(ModCallbacks, shutdown) == 56);
+    assert!(size_of::<ModCallbacks>() == 64);
+};
+
+struct HostPtr(*const HostApi);
+// SAFETY: the host keeps its table in place and unchanged until after `shutdown`, and its functions
+// may be called from any thread (script commands only on the script thread, which `tick` is on).
+unsafe impl Send for HostPtr {}
+unsafe impl Sync for HostPtr {}
+
+static HOST: OnceLock<HostPtr> = OnceLock::new();
+/// The settings, until the first tick starts the mod with them.
+static WAITING: Mutex<Option<Config>> = Mutex::new(None);
+
+/// PengVIn's host, once it has loaded the mod.
+pub fn host() -> Option<&'static HostApi> {
+    // SAFETY: checked in the entry, and never freed while the mod runs.
+    HOST.get().map(|p| unsafe { &*p.0 })
+}
+
+/// One line in the mod's log (`.pengvin/logs/` in the mods folder).
+pub fn write_log(line: &str) {
+    const INFO: u8 = 2;
+    match host() {
+        // SAFETY: the host copies the line during the call.
+        Some(h) => unsafe { (h.log)(h.ctx, INFO, Utf8::new(line)) },
+        None => eprintln!("{line}"),
+    }
+}
+
+pub fn toast(text: &str) {
+    if let Some(h) = host() {
+        // SAFETY: as above.
+        unsafe { (h.toast)(h.ctx, Utf8::new(text), 1_500) };
+    }
+}
+
+fn load(h: &HostApi) -> bool {
+    // SAFETY: the host's own string.
+    let Some(dir) = (unsafe { h.mod_dir.text() }).map(PathBuf::from) else {
+        log!("the host gave no mod folder: the mod stays off");
+        return false;
+    };
+    log!("VarIable Weather Everywhere {VERSION} ({NAME}.so) loaded from {}", dir.display());
+    if let Some(cfg) = crate::settings(&dir) {
+        *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+    }
+    true
+}
+
+/// On the first tick: the game is laid out and its script commands can be looked up.
+fn start(h: &HostApi, cfg: Config) {
+    let img = game::Image {
+        base: h.title_base,
+        size: h.title_image_size,
+        name: "PengVIn".into(),
+        build: h.title_timestamp,
+        text: (0, 0), // only for the DLL's own search for the commands
+    };
+    let found = game::id::ALL.iter().filter(|(id, _)| (h.natives.exists)(*id)).map(|&(id, _)| (id, 0)).collect();
+    if crate::bring_up(cfg, &img, found) {
+        log!("running on the game's script thread");
+    }
+}
+
+unsafe extern "C" fn tick(_user: usize, _frame: u32, _dt: f64, _player_ready: bool) {
+    let ran = catch_unwind(|| {
+        let cfg = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let (Some(h), Some(cfg)) = (host(), cfg) {
+            start(h, cfg);
+        }
+    });
+    if ran.is_err() {
+        hook::stop("start-up panicked");
+    }
+    hook::maybe_tick();
+}
+
+/// # Safety
+/// Called by PengVIn's mod host, with its tables.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pengvin_mod_entry(api: *const HostApi, callbacks: *mut ModCallbacks) -> bool {
+    if api.is_null() || callbacks.is_null() {
+        return false;
+    }
+    // SAFETY: the version and size come first in every version; the rest is read once they fit.
+    let fits = unsafe {
+        (&raw const (*api).abi_version).read() == ABI_VERSION
+            && (&raw const (*api).size).read() as usize >= size_of::<HostApi>()
+            && (&raw const (*callbacks).size).read() as usize >= size_of::<ModCallbacks>()
+    };
+    if !fits || HOST.set(HostPtr(api)).is_err() {
+        return false;
+    }
+    let Some(h) = host() else { return false };
+    if !catch_unwind(|| load(h)).unwrap_or(false) {
+        return false;
+    }
+    // SAFETY: checked above, and ours to fill in during this call.
+    unsafe { (&raw mut (*callbacks).tick).write(Some(tick)) };
+    true
+}

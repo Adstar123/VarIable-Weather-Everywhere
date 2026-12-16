@@ -10,11 +10,8 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::HMODULE;
-use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
 use crate::log;
+use crate::os::{call_command, vwe_call_i32_u32, vwe_call_void, vwe_call_void_u8, vwe_call_void_u32_u8, vwe_read};
 
 /// The build this was made for: `game_scarlett_master.exe` 1.0.2.1 (PE timestamp).
 pub const KNOWN_BUILD: u32 = 1_794_606_036;
@@ -25,15 +22,6 @@ pub struct NativeCtx {
     pub ret: *mut u64,
     pub argc: i32,
     pub retc: i32,
-}
-
-unsafe extern "C" {
-    fn vwe_call_native(handler: *mut c_void, ctx: *mut NativeCtx) -> i32;
-    fn vwe_read(dst: *mut c_void, src: *const c_void, n: usize) -> i32;
-    fn vwe_call_i32_u32(f: *mut c_void, a: u32, out: *mut i32) -> i32;
-    fn vwe_call_void_u8(f: *mut c_void, a: u8) -> i32;
-    fn vwe_call_void_u32_u8(f: *mut c_void, a: u32, b: u8) -> i32;
-    fn vwe_call_void(f: *mut c_void) -> i32;
 }
 
 /// Reads a `T` from game memory; `None` if the read faulted.
@@ -64,6 +52,7 @@ pub fn plausible(p: usize) -> bool {
 // ------------------------------------------------------------------------------------------------
 
 /// Module name prefixes the layers give the title's image.
+#[cfg(windows)]
 const IMAGE_PREFIXES: [&str; 3] = ["larp-image-", "victory-image-", "darner-image-"];
 
 #[derive(Clone, Debug)]
@@ -81,6 +70,7 @@ fn pe_header(base: usize) -> Option<usize> {
     (read::<u32>(nt)? == 0x0000_4550).then_some(nt) // "PE\0\0"
 }
 
+#[cfg(windows)]
 fn size_of_image(nt: usize) -> Option<u32> {
     read(nt + 24 + 56) // OptionalHeader.SizeOfImage
 }
@@ -92,6 +82,7 @@ fn directory(nt: usize, index: usize) -> Option<(u32, u32)> {
 }
 
 /// Whether the image's CodeView record names `game_scarlett_master.pdb`.
+#[cfg(windows)]
 fn names_game_pdb(base: usize, nt: usize, size: u32) -> bool {
     let Some((rva, len)) = directory(nt, 6) else { return false };
     if rva == 0 || rva as u64 + len as u64 > size as u64 {
@@ -120,6 +111,7 @@ fn names_game_pdb(base: usize, nt: usize, size: u32) -> bool {
     false
 }
 
+#[cfg(windows)]
 fn text_section(base: usize, nt: usize) -> Option<(u32, u32)> {
     let count: u16 = read(nt + 6)?;
     let opt_size: u16 = read(nt + 20)?;
@@ -138,7 +130,12 @@ fn text_section(base: usize, nt: usize) -> Option<(u32, u32)> {
 }
 
 /// The title's image, once the layer mapped it (the largest module that is it, 64 MB or more).
+#[cfg(windows)]
 pub fn find_image() -> Option<Image> {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
     let mut mods = vec![0 as HMODULE; 2048];
     let mut need = 0u32;
     // SAFETY: the buffer is ours and its size is passed.
@@ -343,7 +340,7 @@ impl Natives {
         let mut r = [0u64; 4];
         let mut ctx = NativeCtx { args: a.as_mut_ptr(), ret: r.as_mut_ptr(), argc: args.len() as i32, retc: 4 };
         // SAFETY: guarded; the caller vouches for the thread and the arguments.
-        let code = unsafe { vwe_call_native(h as *mut c_void, &mut ctx) };
+        let code = unsafe { call_command(id, h, &mut ctx) };
         if code != 0 {
             self.faults += 1;
             log!("command {id:#018x} faulted ({:#010x})", code as u32);
