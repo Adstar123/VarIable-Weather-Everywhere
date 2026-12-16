@@ -83,6 +83,7 @@ pub struct Runtime {
     rain_fixing: bool,
     last_rain_check: u64,
     rain_problem_logged: bool,
+    last_clock_min: Option<i64>,
 }
 
 /// Game memory for the rain fix: guarded reads and an atomic swap.
@@ -144,6 +145,7 @@ impl Runtime {
             rain_fixing: false,
             last_rain_check: 0,
             rain_problem_logged: false,
+            last_clock_min: None,
         }
     }
 
@@ -758,6 +760,12 @@ impl Runtime {
         let quiet = self.quiet();
         let (from, to, blend) = self.weather_state();
         let (clock_min, hour) = self.clock(now);
+        if let Some(last) = self.last_clock_min {
+            if clock_min < last - brain::CLOCK_BACK_MIN && self.weather.is_some() {
+                log!("the game's clock went back {} (a save or checkpoint loaded?): the spell starts afresh", hours(last - clock_min));
+            }
+        }
+        self.last_clock_min = Some(clock_min);
         let look = Look { now_ms: now, clock_min, busy: self.in_mission, quiet, from, to, blend, holder: self.holder(), hour };
 
         if !self.first_tick_logged {
