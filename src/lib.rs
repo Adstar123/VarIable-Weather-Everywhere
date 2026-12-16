@@ -12,6 +12,7 @@ pub mod config;
 pub mod game;
 pub mod hook;
 pub mod log;
+pub mod rain;
 pub mod runtime;
 
 use std::ffi::c_void;

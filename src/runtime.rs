@@ -12,12 +12,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 use crate::brain::{self, Act, Holder, Kind, Look, Season, SpellKind};
 use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
+use crate::rain::{self, RainFix};
 use crate::{dlog, log};
 
 /// The story-mission controller script: loaded while a story mission runs (VIper's finding).
 const MISSION_CONTROLLER: u32 = 0xB63F_E7D7;
 const MISSION_CHECK_MS: u64 = 500;
 const DATA_CHECK_MS: u64 = 1_000;
+/// How often the rain fix looks at the weather type table (a load makes it again).
+const RAIN_CHECK_MS: u64 = 2_000;
 /// In a fair spell, how often the season is checked (a mission may have changed it).
 const FAIR_SEASON_CHECK_MS: u64 = 10_000;
 /// Development fast clock: in-game minutes per real second (an in-game hour in 60 s).
@@ -75,6 +78,29 @@ pub struct Runtime {
     tour: Option<Tour>,
     next_flash: u64,
     last_rain_logged: f32,
+    rain: RainFix,
+    /// Whether the rain fix last made rain fall (free roam) or gave the presets back (a mission).
+    rain_fixing: bool,
+    last_rain_check: u64,
+    rain_problem_logged: bool,
+}
+
+/// Game memory for the rain fix: guarded reads and an atomic swap.
+struct GameMem;
+
+impl rain::Mem for GameMem {
+    fn u32(&self, addr: usize) -> Option<u32> {
+        game::read(addr)
+    }
+    fn ptr(&self, addr: usize) -> Option<usize> {
+        game::read(addr)
+    }
+    fn f32(&self, addr: usize) -> Option<f32> {
+        game::read(addr)
+    }
+    fn swap(&mut self, addr: usize, old: usize, new: usize) -> bool {
+        game::cas_ptr(addr, old, new)
+    }
 }
 
 static RT: Mutex<Option<Runtime>> = Mutex::new(None);
@@ -114,6 +140,10 @@ impl Runtime {
             tour: None,
             next_flash: 0,
             last_rain_logged: -1.0,
+            rain: RainFix::default(),
+            rain_fixing: false,
+            last_rain_check: 0,
+            rain_problem_logged: false,
         }
     }
 
@@ -343,6 +373,46 @@ impl Runtime {
             log!("{}", if m { "story mission started: the mission's weather plays" } else { "story mission over" });
         }
         self.in_mission = m;
+    }
+
+    /// The rain fix: rain weathers with dry presets get the game's own rainy ones in free roam,
+    /// and story missions get the game's presets back (at once when one starts).
+    fn rain_fix(&mut self, now: u64) {
+        if !self.cfg.rain_fix || !self.data_ready {
+            return;
+        }
+        let fix = !self.in_mission;
+        if fix == self.rain_fixing && now.wrapping_sub(self.last_rain_check) < RAIN_CHECK_MS && self.last_rain_check != 0 {
+            return;
+        }
+        self.last_rain_check = now.max(1);
+        self.rain_fixing = fix;
+        let Some((table, count)) = self.eng.type_table() else { return };
+        let r = self.rain.update(&mut GameMem, table, count, fix);
+        if let Some(p) = r.problem {
+            if !self.rain_problem_logged {
+                self.rain_problem_logged = true;
+                log!("rain fix: {p}");
+            }
+        }
+        if !r.fixed.is_empty() {
+            log!("rain fix: {} rain weathers given the game's own rainy presets (theirs were dry)", r.fixed.len());
+            if self.cfg.dev {
+                let types = self.eng.weather_types();
+                let list: Vec<String> = r
+                    .fixed
+                    .iter()
+                    .map(|&(i, k)| format!("#{i} {} ({})", types.get(i).map_or("?".into(), |&h| brain::hash_name(h)), brain::hash_name(k)))
+                    .collect();
+                dlog!("rain fix: {}", list.join(", "));
+            }
+        }
+        if r.restored > 0 {
+            log!("rain fix: the game's own presets back for the story mission ({} types)", r.restored);
+        }
+        if r.dropped > 0 {
+            dlog!("rain fix: the game wrote {} of the presets again (a load?)", r.dropped);
+        }
     }
 
     fn holder(&self) -> Holder {
@@ -654,8 +724,9 @@ impl Runtime {
         let persist = self.eng.persisting();
         let w = self.weather.as_ref();
         log!(
-            "status: rain at the camera {}, game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
+            "status: rain at the camera {} (rain fix: {} types), game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
             self.eng.rain_now().map_or("-".to_string(), |r| format!("{r:.2}")),
+            self.rain.active(),
             brain::hash_name(l.from),
             brain::hash_name(l.to),
             l.blend * 100.0,
@@ -683,6 +754,7 @@ impl Runtime {
         let now = self.now_ms();
         self.resolve_data(now);
         self.check_mission(now);
+        self.rain_fix(now);
         let quiet = self.quiet();
         let (from, to, blend) = self.weather_state();
         let (clock_min, hour) = self.clock(now);
