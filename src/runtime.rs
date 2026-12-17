@@ -87,6 +87,8 @@ pub struct Runtime {
     rain_fixing: bool,
     last_rain_check: u64,
     rain_problem_logged: bool,
+    /// The engine's count of blends something else broke off, as last logged.
+    blends_broken_logged: u32,
     last_clock_min: Option<i64>,
     /// The weather clock: weather ms of play (carried over restarts in the state file).
     weather_ms: u64,
@@ -156,6 +158,7 @@ impl Runtime {
             rain_fixing: false,
             last_rain_check: 0,
             rain_problem_logged: false,
+            blends_broken_logged: 0,
             last_clock_min: None,
             weather_ms: 0,
             last_timer: None,
@@ -885,6 +888,16 @@ impl Runtime {
         self.lightning(&look);
         let Some(w) = self.weather.as_mut() else { return };
         let act = w.tick(&look);
+        if w.blends_broken != self.blends_broken_logged {
+            self.blends_broken_logged = w.blends_broken;
+            log!(
+                "weather: something else changed the weather while ours blended in (a menu or a script?): {}",
+                match act {
+                    Act::Hold(_) => "held at once (a load)",
+                    _ => "blending to ours again from there",
+                }
+            );
+        }
         let idle = w.idle;
         let fair = w.spell.is_some_and(|s| s.kind == SpellKind::Fair);
         if self.last_idle != Some(idle) {

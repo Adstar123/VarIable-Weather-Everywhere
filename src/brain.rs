@@ -554,6 +554,8 @@ pub struct Blend {
     pub to: Kind,
     pub start_ms: u64,
     pub len_ms: u64,
+    /// The game has been seen on its way to `to` (see [`Engine::watch_blend`]).
+    pub seen: bool,
 }
 
 /// A spell and when it ends.
@@ -612,6 +614,8 @@ pub struct Engine {
     stormy_since: Option<i64>,
     pub changes: u32,
     pub spells: u32,
+    /// Blends of ours that something else broke off (a menu or a script changed the weather).
+    pub blends_broken: u32,
     /// One weather held all the time instead of spells (the `force` setting).
     pub forced: Option<Kind>,
     /// The next take-over is at once, not blended (the game just started, or a load ended).
@@ -646,6 +650,7 @@ impl Engine {
             stormy_since: None,
             changes: 0,
             spells: 0,
+            blends_broken: 0,
             forced: None,
             snap: false,
         }
@@ -710,6 +715,23 @@ impl Engine {
     /// A stretch of rain and storms has run its two days (or close): the next weather is calmer.
     fn too_stormy(&self, l: &Look) -> bool {
         self.stormy_since.is_some_and(|since| l.clock_min - since >= MAX_STORMY_MIN - MIN_TAIL_MIN)
+    }
+
+    /// Watches our blend: the game seen on its way to our weather, and whether it has left that
+    /// way since, because something else changed the weather (a menu, a script). A blend broken off
+    /// is dropped with our hold, so ours is blended to again from what the game shows; held when
+    /// our time was up, it would snap there at once. A game whose weather can't be read is never
+    /// seen on its way, so its blends run as before.
+    fn watch_blend(&mut self, l: &Look) {
+        let Some(b) = self.blend.as_mut() else { return };
+        let to = b.to.hash();
+        if l.from == to || l.to == to {
+            b.seen = true;
+        } else if b.seen {
+            self.blend = None;
+            self.held = None;
+            self.blends_broken += 1;
+        }
     }
 
     fn ours(&self) -> bool {
@@ -822,7 +844,7 @@ impl Engine {
         let from = self.held.map(Kind::hash).unwrap_or_else(|| l.shown());
         let (lo, hi) = self.tuning.blend_ms;
         let len = self.rng.between(lo, hi).max(1);
-        self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len });
+        self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len, seen: false });
         Act::Step { from, to: k, t: 0.0, len_ms: len }
     }
 
@@ -928,6 +950,7 @@ impl Engine {
 
         // A forced weather: blend to it once (quickly), then keep holding it.
         if let Some(k) = self.forced {
+            self.watch_blend(l);
             if let Some(b) = self.blend {
                 let t = l.now_ms.saturating_sub(b.start_ms) as f32 / b.len_ms as f32;
                 if t >= 1.0 {
@@ -951,7 +974,7 @@ impl Engine {
             }
             let from = l.shown();
             let len = FORCED_BLEND_MS;
-            self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len });
+            self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len, seen: false });
             return Act::Step { from, to: k, t: 0.0, len_ms: len };
         }
 
@@ -968,6 +991,7 @@ impl Engine {
         }
 
         // A blend in progress: a step, or done and held.
+        self.watch_blend(l);
         if let Some(b) = self.blend {
             let t = l.now_ms.saturating_sub(b.start_ms) as f32 / b.len_ms as f32;
             if t >= 1.0 {
@@ -1376,6 +1400,46 @@ mod tests {
             Act::Step { to, .. } => assert_eq!(to, held),
             a => panic!("{a:?}"),
         }
+    }
+
+    /// Look of a game heading to (or showing) `k`, as during our blend to it.
+    fn heading(now: u64, min: i64, k: Kind) -> Look {
+        Look { from: k.hash(), to: k.hash(), blend: 0.02, ..look(now, min, false, Holder::Other) }
+    }
+
+    #[test]
+    fn a_blend_someone_else_breaks_off_is_blended_again_not_snapped() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        let k = match e.tick(&look(0, 0, false, Holder::Nobody)) {
+            Act::Step { to, .. } => to,
+            a => panic!("{a:?}"),
+        };
+        assert_ne!(k.hash(), hash::SUNNY);
+        let len = e.blend.unwrap().len_ms;
+        // The game is on its way to ours.
+        assert!(matches!(e.tick(&heading(len / 2, 1, k)), Act::Step { .. }));
+        // A menu puts the sun on before our blend is done: blend again from the sun, no snap to ours.
+        match e.tick(&look(len, 2, false, Holder::Other)) {
+            Act::Step { from, to, t, .. } => assert_eq!((from, to, t), (hash::SUNNY, k, 0.0)),
+            a => panic!("{a:?}"),
+        }
+        // The new blend runs its length, then ours is held.
+        let len2 = e.blend.unwrap().len_ms;
+        assert!(matches!(e.tick(&heading(len + len2 / 2, 3, k)), Act::Step { .. }));
+        assert_eq!(e.tick(&heading(len + len2, 4, k)), Act::Hold(k));
+    }
+
+    #[test]
+    fn a_forced_blend_someone_else_breaks_off_is_blended_again_not_snapped() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 4, Kind::ALL.to_vec());
+        e.forced = Some(Kind::Thunder);
+        assert!(matches!(e.tick(&look(0, 0, false, Holder::Nobody)), Act::Step { to: Kind::Thunder, .. }));
+        assert!(matches!(e.tick(&heading(FORCED_BLEND_MS / 2, 1, Kind::Thunder)), Act::Step { .. }));
+        match e.tick(&look(FORCED_BLEND_MS, 2, false, Holder::Other)) {
+            Act::Step { from, to, t, .. } => assert_eq!((from, to, t), (hash::SUNNY, Kind::Thunder, 0.0)),
+            a => panic!("{a:?}"),
+        }
+        assert_eq!(e.tick(&heading(2 * FORCED_BLEND_MS, 3, Kind::Thunder)), Act::Hold(Kind::Thunder));
     }
 
     #[test]
