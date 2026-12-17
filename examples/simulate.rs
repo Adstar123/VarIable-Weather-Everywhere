@@ -1,18 +1,20 @@
-//! Shows what the weather does over in-game days, without the game.
+//! Shows what the weather does over hours of play, without the game.
 //!
-//! `cargo run --release --example simulate -- [variance] [days] [seed] [fair_share]`
+//! `cargo run --release --example simulate -- [variance] [hours of play] [seed] [fair_share]`
 
 use std::collections::HashMap;
 
-use VarIableWeather::brain::{Engine, Holder, Kind, Look, SpellKind, Tuning, Variance, hash};
+use VarIableWeather::brain::{Engine, Holder, Kind, Look, SpellKind, Tuning, Variance, WEATHER_MINUTES_PER_REAL_MINUTE, hash};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let variance = args.get(1).and_then(|v| Variance::parse(v)).unwrap_or(Variance::High);
-    let days: i64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(10);
+    let play_hours: i64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(8);
+    let per = WEATHER_MINUTES_PER_REAL_MINUTE as i64;
+    let days = play_hours * 60 * per / 1440;
     let seed: u64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(42);
     let fair: u64 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(40).min(100);
-    let mut e = Engine::new(Tuning::new(variance, true, fair, (4, 48), false), seed, Kind::ALL.to_vec());
+    let mut e = Engine::new(Tuning::new(variance, true, fair, (10 * per as u64, 90 * per as u64), false), seed, Kind::ALL.to_vec());
 
     let start = 1_000_000i64;
     let (mut now, mut min) = (0u64, start);
@@ -63,10 +65,11 @@ fn main() {
         timeline.push((min - m - start, s, m));
     }
 
-    println!("variance {}, fair_share {fair}, {days} in-game days, seed {seed}\n", variance.name());
-    if days <= 30 {
+    println!("variance {}, fair_share {fair}, {play_hours} hours of play, seed {seed}\n", variance.name());
+    if play_hours <= 24 {
         for (at, what, m) in &timeline {
-            println!("day {:>2} {:02}:{:02}  {:>5.1} h  {what}", at / 1440 + 1, (at % 1440) / 60, at % 60, *m as f64 / 60.0);
+            let r = at / per;
+            println!("{:>2}h{:02}  {:>5.1} min  {what}", r / 60, r % 60, *m as f64 / per as f64);
         }
         println!();
     }

@@ -14,6 +14,7 @@ pub mod hook;
 pub mod log;
 pub mod rain;
 pub mod runtime;
+pub mod state;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -119,6 +120,7 @@ fn start() {
     // SAFETY: plain queries.
     let seed = unsafe { GetTickCount64() } ^ ((unsafe { GetCurrentProcessId() } as u64) << 32);
     let mut rt = runtime::Runtime::new(cfg, natives, eng, seed);
+    rt.load_state(dir.join(format!("{NAME}.state")));
     if !rt.prepare() {
         log!("nothing the mod can do in this build: it stays off");
         return;

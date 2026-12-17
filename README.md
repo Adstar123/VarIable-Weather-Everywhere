@@ -11,7 +11,7 @@ season comes from the story chapter you've reached. Chapter 1 is a mostly clear 
 build the story never moves the season on, so most playthroughs see sun, sun and more sun.
 
 This mod fixes that, without making you play further into the story. The weather comes in
-**spells**, timed on the game's own clock:
+**spells**, timed in minutes of play:
 
 * **Fair spells** take about 40% of the time (`fair_share`). The mod lets go completely and the
   game plays its own weather for the chapter you've reached (in chapter 1, mostly sun and clear
@@ -21,12 +21,18 @@ This mod fixes that, without making you play further into the story. The weather
   overcast → storm... Nearby changes are likelier, but anything can follow anything. Some
   unsettled spells are **storm systems** that stay on the stormy end (rain, thunder,
   thunderstorms, tropical storms, a rare hurricane).
-* A spell lasts **4 to 48 in-game hours** (about 19 on average). Within an unsettled spell a weather
-  usually lasts an hour or a few, but sometimes half a day or more, storms most of all. So sun can
-  last up to about two days, and so can a storm. A fair spell is always followed by an unsettled
-  one, and one stretch of rain and storms never outlasts two days.
+* A spell lasts **10 to 90 minutes of play** (about 35 on average). Within an unsettled spell a
+  weather usually lasts 4 to 12 minutes (`variance = high`), now and then up to about 45, storms
+  most of all. A fair spell is always followed by an unsettled one, and one stretch of rain and
+  storms never outlasts about an hour and a half.
+* **The weather carries on.** Loading a save, a mission setting the time, or quitting and
+  restarting the game doesn't start it over: it picks up where it was (`VarIableWeather.state`,
+  next to the DLL, remembers it). When you load in, the weather is there straight away instead
+  of building up from clear skies. The very first time, it starts partway through a spell, so
+  you may load straight into a storm.
 * Every change is a transition the game runs itself, over a minute or so, and the result is held
-  just before it ends, so nothing snaps. Thunder and storms add lightning flashes now and then.
+  just before it ends, so nothing snaps (only loading in is instant). Thunder and storms add
+  lightning flashes now and then.
 * **Rain that falls.** Under larp most of the game's rain weathers bring the clouds but no rain,
   because the precipitation presets they point at are dry. The mod gives each of them the game's
   own rainy preset of its kind (drizzle, rain, shower, thunderstorm, hurricane), so rain weather
@@ -41,9 +47,11 @@ to arrive. Before the rain fix, a tour of the rain and storm types (development 
 found that only the tropical storm and the hurricane put real rain on the player: rain, heavy
 rain and thunder brought clouds and nothing else.
 
-Over 3,000 simulated in-game days at `variance = high` (`cargo run --release --example simulate`),
-the time comes out as: fair 40%, overcast 10%, rain 9%, dark overcast 8%, showers 7%, thunder 6%,
-clouds 6%, thunderstorms 5.5%, drizzle 5%, mist and fog 3%, hurricanes 0.4%.
+Over 3,000 simulated hours of play at `variance = high` (`cargo run --release --example simulate`),
+the time comes out as: fair 40%, overcast 11%, dark overcast 8.5%, rain 8%, clouds 6.5%,
+showers 6%, thunder 5%, thunderstorms 5%, drizzle 5%, tropical storms 2%, mist and fog 3%,
+hurricanes 0.3%. So the mod's own rain and storms take about a third of the time (plus whatever
+rain the fair spells bring); with `fair_share = 0`, about two thirds.
 
 ## Install
 
@@ -52,7 +60,9 @@ clouds 6%, thunderstorms 5.5%, drizzle 5%, mist and fog 3%, hurricanes 0.4%.
    every DLL in it at start.
 2. Start the game as usual.
 
-To uninstall, delete the two files. Your saves keep whatever season they were last on.
+To uninstall, delete `VarIableWeather.dll`, `VarIableWeather.ini` and `VarIableWeather.state`.
+Your saves keep whatever season they were last on. To start the weather afresh, delete
+`VarIableWeather.state` alone.
 
 `VarIableWeather.log`, written next to the DLL, says what the mod found and everything it changes.
 Look there first if something seems off.
@@ -84,8 +94,8 @@ doesn't) for you under VODKA, please open an issue with your `VarIableWeather.lo
 |---|---|---|
 | `enabled` | `1` | `0` turns the whole mod off. |
 | `fair_share` | `40` | Percent of the time in fair spells (the game's own weather for your chapter). |
-| `spell_hours_min` / `spell_hours_max` | `4` / `48` | How long a spell lasts, in in-game hours. |
-| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 3–8 h, few storm systems), `medium` (2.5–7 h), `high` (2–6 h, storm systems often), `extreme` (1.5–4 h, storm systems half the time). |
+| `spell_minutes_min` / `spell_minutes_max` | `10` / `90` | How long a spell lasts, in real minutes of play. |
+| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 6–16 minutes, few storm systems), `medium` (5–14), `high` (4–12, storm systems often), `extreme` (3–8, storm systems half the time). |
 | `hurricanes` | `1` | A rare hurricane in storm systems. |
 | `rain_fix` | `1` | Rain weathers whose precipitation preset is dry get the game's own rainy one, so the rain falls. Story missions keep the game's presets. |
 | `force` | `none` | One weather all the time instead of the spells, e.g. `Thunderstorm`. |
@@ -93,10 +103,9 @@ doesn't) for you under VODKA, please open an issue with your `VarIableWeather.lo
 
 ## Development mode
 
-Set `dev = 1` to see it working straight away instead of waiting in-game hours:
+Set `dev = 1` to see it working straight away:
 
-* With `fast = 1`, the mod's timing runs on a fast clock: an in-game hour lasts 60 real seconds,
-  so a typical spell lasts about 20 minutes. Blends take 20–30 seconds.
+* With `fast = 1`, the mod's timing runs twice as fast, and blends take 20–30 seconds.
 * Keys (they work only while the game window is in front, and beep when pressed):
 
   | Key | |
@@ -147,7 +156,11 @@ shower's, drizzle at the drizzle's, tropical storms at the hurricane's. Nothing 
 those base presets are found by name and rain. Each change is an atomic compare-and-swap, so a
 value the game wrote is never overwritten, and story missions get the game's presets back.
 
-Spells are timed in in-game minutes, from the game's date and clock. A fair spell lets go and,
+Spells are timed on the mod's own clock: play time from the game timer, counted only in the world
+(not in menus, on loading screens or while paused) and saved with the spell and weather to
+`VarIableWeather.state`. The game's own date and clock aren't used for timing, because they jump
+whenever a save, a checkpoint or a mission sets them, and run at different speeds through the
+day. A fair spell lets go and,
 with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
 season of the chapter the save has reached (from the game's story flags, read with the read-only
 `IS_STORY_FLAG_SET`), as the game's own season script would. Story missions are
@@ -157,7 +170,7 @@ Every call into the game is wrapped in structured exception handling (`src/guard
 that faults is logged instead of crashing the game, and after 20 faults the mod stops itself.
 
 The weather logic in `src/brain.rs` makes no game calls, so it is unit-tested: `cargo test`.
-`examples/simulate.rs` shows a timeline and the time shares over any number of in-game days.
+`examples/simulate.rs` shows a timeline and the time shares over any number of hours of play.
 `examples/offline_check.rs` runs the binding and site checks against a `game_scarlett_master.exe`
 on disk without starting it.
 
