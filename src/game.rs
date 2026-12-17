@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use crate::log;
-use crate::os::{call_command, vwe_call_i32_u32, vwe_call_void, vwe_call_void_u8, vwe_call_void_u32_u8, vwe_read};
+use crate::os::{call_command, vwe_cas_ptr, vwe_call_i32_u32, vwe_call_void, vwe_call_void_u8, vwe_call_void_u32_u8, vwe_read};
 
 /// The build this was made for: `game_scarlett_master.exe` 1.0.2.1 (PE timestamp).
 pub const KNOWN_BUILD: u32 = 1_794_606_036;
@@ -22,6 +22,18 @@ pub struct NativeCtx {
     pub ret: *mut u64,
     pub argc: i32,
     pub retc: i32,
+}
+
+/// Swaps the pointer at `addr` from `expected` to `desired` atomically: `true` if it held
+/// `expected` and now holds `desired`; `false` if it held something else (left alone) or faulted.
+pub fn cas_ptr(addr: usize, expected: usize, desired: usize) -> bool {
+    if !plausible(addr) {
+        return false;
+    }
+    let mut seen: *mut c_void = std::ptr::null_mut();
+    // SAFETY: guarded, aligned (plausible) pointer-sized swap; `seen` is ours.
+    let code = unsafe { vwe_cas_ptr(addr as *mut *mut c_void, expected as *mut c_void, desired as *mut c_void, &mut seen) };
+    code == 0 && seen as usize == expected
 }
 
 /// Reads a `T` from game memory; `None` if the read faulted.
@@ -507,6 +519,13 @@ impl Engine {
             return Vec::new();
         }
         (0..(n as usize).min(512)).filter_map(|i| read::<u32>(t + WEATHER_TYPE_SIZE * i)).collect()
+    }
+
+    /// Where the weather type table is now and how many types it has (`None`: not readable).
+    pub fn type_table(&self) -> Option<(usize, u32)> {
+        let (count_at, table_at) = self.types?;
+        let t = read::<usize>(table_at)?;
+        Some((if plausible(t) { t } else { 0 }, read::<u32>(count_at)?))
     }
 
     /// Rain at the camera now (0 dry), if readable.

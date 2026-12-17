@@ -55,7 +55,7 @@ fn start() {
 
     let commands = game::scan_natives(&img);
     let target = commands.get(&game::id::PLAYER_PED_ID).copied();
-    if !crate::bring_up(cfg, &img, commands) {
+    if !crate::bring_up(cfg, &img, commands, dir.join(format!("{NAME}.state"))) {
         return;
     }
     let Some(target) = target else {

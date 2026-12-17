@@ -8,16 +8,18 @@ pub struct Config {
     pub enabled: bool,
     /// Percent of the time in fair spells (the game's own weather for the chapter reached).
     pub fair_share: u64,
-    /// In-game hours a spell lasts (min, max).
-    pub spell_hours_min: u64,
-    pub spell_hours_max: u64,
+    /// Real minutes of play a spell lasts (min, max).
+    pub spell_minutes_min: u64,
+    pub spell_minutes_max: u64,
     pub variance: Variance,
     pub hurricanes: bool,
+    /// Rainy weathers whose precipitation preset is dry get the game's own rainy one.
+    pub rain_fix: bool,
     /// One weather all the time instead of spells.
     pub force: Option<Kind>,
     /// Development: fast clock, hotkeys, a detailed log.
     pub dev: bool,
-    /// With `dev`: an in-game hour lasts 60 real seconds for the mod's timing.
+    /// With `dev`: the mod's timing runs twice as fast.
     pub dev_fast: bool,
     /// With `dev`: first a tour of the rain and storm types, measuring the rain at the camera.
     pub dev_tour: bool,
@@ -36,10 +38,11 @@ impl Default for Config {
         Config {
             enabled: true,
             fair_share: 40,
-            spell_hours_min: 4,
-            spell_hours_max: 48,
+            spell_minutes_min: 10,
+            spell_minutes_max: 90,
             variance: Variance::High,
             hurricanes: true,
+            rain_fix: true,
             force: None,
             dev: false,
             dev_fast: true,
@@ -58,11 +61,13 @@ pub const DEFAULT_INI: &str = "\
 ; VarIable Weather Everywhere
 ; Lines starting with ; are notes. Change a value, save, and restart the game.
 ;
-; The weather comes in spells, timed on the game's clock:
+; The weather comes in spells, timed in minutes of play:
 ;   fair spells      the game's own weather for your chapter (in chapter 1, mostly sun), as before
 ;   unsettled spells the mod's weather: clouds, overcast, showers, rain, thunder and storms,
 ;                    moving back and forth freely; some are storm systems that stay stormy
-; A spell lasts from spell_hours_min to spell_hours_max in-game hours (about a day on average).
+; A spell lasts from spell_minutes_min to spell_minutes_max (about 35 minutes on average).
+; The weather carries on where it was after a save loads, a mission or a restart of the game
+; (VarIableWeather.state remembers it; delete that file to start afresh).
 
 [weather]
 ; 1 = on, 0 = the whole mod off.
@@ -71,24 +76,30 @@ enabled = 1
 ; Percent of the time in fair spells. The rest is unsettled.
 fair_share = 40
 
-; How long a spell lasts, in in-game hours.
-spell_hours_min = 4
-spell_hours_max = 48
+; How long a spell lasts, in real minutes of play.
+spell_minutes_min = 10
+spell_minutes_max = 90
 
 ; How restless the unsettled spells are (the game's weather drifts in over the map, so a storm
 ; takes a couple of real minutes to roll over you):
-;   low     = each weather lasts 3 to 8 hours, storm systems rare
-;   medium  = 2.5 to 7 hours, a storm system now and then
-;   high    = 2 to 6 hours, storm systems often
-;   extreme = 1.5 to 4 hours, storm systems half the time
-; Now and then one weather lasts much longer (up to two days), storms most of all.
+;   low     = each weather lasts 6 to 16 minutes, storm systems rare
+;   medium  = 5 to 14 minutes, a storm system now and then
+;   high    = 4 to 12 minutes, storm systems often
+;   extreme = 3 to 8 minutes, storm systems half the time
+; Now and then one weather lasts longer (up to about 45 minutes), storms most of all.
 variance = high
 
 ; 1 = a rare hurricane in storm systems.
 hurricanes = 1
 
+; 1 = rain that falls. Under larp most of the game's rain weathers (its own and the mod's) bring
+; the clouds but no rain: their precipitation presets are dry. This gives each one the game's own
+; rainy preset of its kind, as VODKA's Rain Fix and the Larp Universal Rain Fix do (either can
+; stay on alongside). Story missions keep the game's presets. 0 = leave the presets alone.
+rain_fix = 1
+
 ; One weather all the time instead of the spells, e.g. force = Hurricane (or Tropical storm,
-; Thunderstorm, Rain...). It blends in over 15 s and takes a couple of minutes to roll over you.
+; Thunderstorm, Rain...). It is there as soon as you load in.
 ; Story missions still get their own weather. none = the spells as usual.
 force = none
 
@@ -97,8 +108,7 @@ force = none
 ; and does, and (with fast = 1) the mod's timing runs on a fast clock. Turn it off for normal play.
 dev = 0
 
-; In development mode: an in-game hour lasts 60 real seconds for the mod's timing (1), or the
-; game's real clock (0).
+; In development mode: the mod's timing runs twice as fast (1), or as usual (0).
 fast = 1
 
 ; In development mode: first a tour of the rain and storm types (about 14 minutes; stay outside
@@ -176,10 +186,14 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
         let ok = match k.as_str() {
             "enabled" => flag(v).map(|b| c.enabled = b).is_some(),
             "fair_share" => v.parse::<u64>().ok().filter(|&p| p <= 100).map(|p| c.fair_share = p).is_some(),
-            "spell_hours_min" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_hours_min = h).is_some(),
-            "spell_hours_max" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_hours_max = h).is_some(),
+            "spell_minutes_min" => v.parse::<u64>().ok().filter(|&m| (2..=600).contains(&m)).map(|m| c.spell_minutes_min = m).is_some(),
+            "spell_minutes_max" => v.parse::<u64>().ok().filter(|&m| (2..=600).contains(&m)).map(|m| c.spell_minutes_max = m).is_some(),
+            // Before 0.2: in-game hours, about two real minutes each on the mod's clock now.
+            "spell_hours_min" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_minutes_min = (h * 2).min(600)).is_some(),
+            "spell_hours_max" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_minutes_max = (h * 2).min(600)).is_some(),
             "variance" => Variance::parse(v).map(|x| c.variance = x).is_some(),
             "hurricanes" => flag(v).map(|b| c.hurricanes = b).is_some(),
+            "rain_fix" => flag(v).map(|b| c.rain_fix = b).is_some(),
             "force" => {
                 if v.eq_ignore_ascii_case("none") || v.is_empty() || v == "0" {
                     c.force = None;
@@ -206,9 +220,12 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
             problems.push(format!("line {}: \"{v}\" is not a value {k} takes; kept the default", n + 1));
         }
     }
-    if c.spell_hours_max < c.spell_hours_min {
-        problems.push(format!("spell_hours_max ({}) is below spell_hours_min ({}): using {} for both", c.spell_hours_max, c.spell_hours_min, c.spell_hours_min));
-        c.spell_hours_max = c.spell_hours_min;
+    if c.spell_minutes_max < c.spell_minutes_min {
+        problems.push(format!(
+            "spell_minutes_max ({}) is below spell_minutes_min ({}): using {} for both",
+            c.spell_minutes_max, c.spell_minutes_min, c.spell_minutes_min
+        ));
+        c.spell_minutes_max = c.spell_minutes_min;
     }
     c
 }
@@ -234,13 +251,13 @@ mod tests {
     fn values_are_read() {
         let mut p = Vec::new();
         let c = parse(
-            "[weather]\nvariance = Extreme ; storms\nfair_share=25\nspell_hours_max = 72\n[dev]\ndev = 1\nkey_storm = F7\nstorm = rain\nkey_next_weather=0x6B\n",
+            "[weather]\nvariance = Extreme ; storms\nfair_share=25\nspell_minutes_max = 72\n[dev]\ndev = 1\nkey_storm = F7\nstorm = rain\nkey_next_weather=0x6B\n",
             &mut p,
         );
         assert!(p.is_empty(), "{p:?}");
         assert_eq!(c.variance, Variance::Extreme);
         assert_eq!(c.fair_share, 25);
-        assert_eq!(c.spell_hours_max, 72);
+        assert_eq!(c.spell_minutes_max, 72);
         assert!(c.dev);
         assert_eq!(c.key_storm, 0x76);
         assert_eq!(c.storm_kind, Kind::Rain);
@@ -256,9 +273,13 @@ mod tests {
         assert_eq!(c.storm_kind, Kind::TropicalStorm);
         assert_eq!(p.len(), 5, "{p:?}");
         let mut p = Vec::new();
-        let c = parse("spell_hours_min = 10\nspell_hours_max = 5\n", &mut p);
-        assert_eq!((c.spell_hours_min, c.spell_hours_max), (10, 10));
+        let c = parse("spell_minutes_min = 10\nspell_minutes_max = 5\n", &mut p);
+        assert_eq!((c.spell_minutes_min, c.spell_minutes_max), (10, 10));
         assert_eq!(p.len(), 1);
+        // The old setting, in in-game hours.
+        let mut p = Vec::new();
+        let c = parse("spell_hours_min = 4\nspell_hours_max = 48\n", &mut p);
+        assert_eq!((c.spell_minutes_min, c.spell_minutes_max, p.len()), (8, 96, 0));
     }
 
     #[test]

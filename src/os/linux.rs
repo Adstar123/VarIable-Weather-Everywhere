@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::game::NativeCtx;
@@ -99,6 +100,33 @@ pub unsafe fn vwe_call_void(f: *mut c_void) -> i32 {
     unsafe { call(f, &[]) }.err().unwrap_or(0)
 }
 
+/// The swap itself, with the calling convention the host's guarded call uses.
+extern "win64" fn swap(dst: *const AtomicPtr<c_void>, expected: *mut c_void, desired: *mut c_void) -> *mut c_void {
+    // SAFETY: aligned by the caller; an address that can't be written faults inside the guard.
+    match unsafe { &*dst }.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(v) | Err(v) => v,
+    }
+}
+
+/// Swaps the pointer at `dst` from `expected` to `desired` in one atomic step. 0, or the failure;
+/// `seen` gets what was there before.
+///
+/// # Safety
+/// `dst` is an aligned address of game memory.
+pub unsafe fn vwe_cas_ptr(dst: *mut *mut c_void, expected: *mut c_void, desired: *mut c_void, seen: &mut *mut c_void) -> i32 {
+    // SAFETY: `swap` holds nothing that a fault would leave behind.
+    match unsafe { call(swap as *mut c_void, &[dst as u64, expected as u64, desired as u64]) } {
+        Ok(was) => {
+            *seen = was as *mut c_void;
+            0
+        }
+        Err(code) => {
+            *seen = std::ptr::null_mut();
+            code
+        }
+    }
+}
+
 /// Real ms, from an arbitrary start.
 pub fn ticks_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -123,4 +151,19 @@ pub fn key_down(vk: u32) -> bool {
 /// Tells the player a development key was taken.
 pub fn key_taken() {
     crate::pengvin::toast("VarIable Weather: key taken");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_is_swapped_only_from_what_was_expected() {
+        let [a, b, c] = [0x10, 0x20, 0x30].map(|v: usize| v as *mut c_void);
+        let slot = AtomicPtr::new(a);
+        assert_eq!(swap(&slot, b, c), a);
+        assert_eq!(slot.load(Ordering::SeqCst), a);
+        assert_eq!(swap(&slot, a, c), a);
+        assert_eq!(slot.load(Ordering::SeqCst), c);
+    }
 }

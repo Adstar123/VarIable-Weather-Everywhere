@@ -17,9 +17,12 @@ pub mod log;
 pub mod os;
 #[cfg(target_os = "linux")]
 pub mod pengvin;
+pub mod rain;
 pub mod runtime;
+pub mod state;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const NAME: &str = "VarIableWeather";
@@ -58,8 +61,9 @@ fn settings(dir: &std::path::Path) -> Option<config::Config> {
 }
 
 /// Gets the mod ready for its first tick, with the game at `img` and its script `commands` (id to
-/// handler). `false`: it can't run in this build.
-fn bring_up(cfg: config::Config, img: &game::Image, commands: HashMap<u64, usize>) -> bool {
+/// handler); `state` is the file that carries the weather over restarts. `false`: it can't run in
+/// this build.
+fn bring_up(cfg: config::Config, img: &game::Image, commands: HashMap<u64, usize>, state: PathBuf) -> bool {
     log!(
         "game image {} at {:#x}, {} MB, build {}{}",
         img.name,
@@ -77,6 +81,7 @@ fn bring_up(cfg: config::Config, img: &game::Image, commands: HashMap<u64, usize
     }
     let eng = game::Engine::find(img);
     let mut rt = runtime::Runtime::new(cfg, natives, eng, os::seed());
+    rt.load_state(state);
     if !rt.prepare() {
         log!("nothing the mod can do in this build: it stays off");
         return false;

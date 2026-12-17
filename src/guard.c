@@ -35,6 +35,18 @@ int vwe_read(void *dst, const void *src, size_t n) {
     }
 }
 
+/* Swaps the pointer at dst from expected to desired in one atomic step (a game write that won the
+ * race is left alone). 0, or the exception code. *seen gets what was there before. */
+int vwe_cas_ptr(void *volatile *dst, void *expected, void *desired, void **seen) {
+    __try {
+        *seen = InterlockedCompareExchangePointer(dst, desired, expected);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *seen = NULL;
+        return (int)GetExceptionCode();
+    }
+}
+
 /* i32 Weather_GetTypeIndexFromHash(u32 hash). */
 int vwe_call_i32_u32(void *fn, unsigned int a, int *out) {
     __try {

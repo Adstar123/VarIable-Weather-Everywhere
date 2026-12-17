@@ -70,7 +70,7 @@ pub struct HostApi {
     title_image_size: u32,
     title_timestamp: u32,
     _mod_id: Utf8,
-    _data_dir: Utf8,
+    data_dir: Utf8,
     ctx: usize,
     log: unsafe extern "C" fn(ctx: usize, level: u8, msg: Utf8),
     toast: unsafe extern "C" fn(ctx: usize, msg: Utf8, ms: u32),
@@ -161,7 +161,10 @@ fn start(h: &HostApi, cfg: Config) {
         text: (0, 0), // only for the DLL's own search for the commands
     };
     let found = game::id::ALL.iter().filter(|(id, _)| (h.natives.exists)(*id)).map(|&(id, _)| (id, 0)).collect();
-    if crate::bring_up(cfg, &img, found) {
+    // Not in the mod's folder: replacing that for an update would start the weather over.
+    // SAFETY: the host's own strings.
+    let dir = unsafe { h.data_dir.text().or_else(|| h.mod_dir.text()) }.map(PathBuf::from).unwrap_or_default();
+    if crate::bring_up(cfg, &img, found, dir.join(format!("{NAME}.state"))) {
         log!("running on the game's script thread");
     }
 }

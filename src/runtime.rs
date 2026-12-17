@@ -1,21 +1,28 @@
 //! Each tick: look at the game, let the brain decide, do it.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::brain::{self, Act, Holder, Kind, Look, Season, SpellKind};
 use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
+use crate::rain::{self, RainFix};
+use crate::state::{self, State};
 use crate::{dlog, log, os};
 
 /// The story-mission controller script: loaded while a story mission runs (VIper's finding).
 const MISSION_CONTROLLER: u32 = 0xB63F_E7D7;
 const MISSION_CHECK_MS: u64 = 500;
 const DATA_CHECK_MS: u64 = 1_000;
+/// How often the rain fix looks at the weather type table (a load makes it again).
+const RAIN_CHECK_MS: u64 = 2_000;
 /// In a fair spell, how often the season is checked (a mission may have changed it).
 const FAIR_SEASON_CHECK_MS: u64 = 10_000;
-/// Development fast clock: in-game minutes per real second (an in-game hour in 60 s).
-const FAST_MINUTES_PER_SECOND: u64 = 1;
+/// A gap in the game timer longer than this (a pause, a load) doesn't count as play time.
+const MAX_TICK_GAP_MS: u64 = 2_000;
+/// How often the weather is written to the state file (and at every change).
+const STATE_SAVE_MS: u64 = 15_000;
 /// The game's own transition runs this much longer than the mod's blend, so the hold lands while
 /// it is still (just) running: the weather never falls back to the old one in between.
 const TRANSITION_STRETCH: f32 = 1.03;
@@ -69,6 +76,37 @@ pub struct Runtime {
     tour: Option<Tour>,
     next_flash: u64,
     last_rain_logged: f32,
+    rain: RainFix,
+    /// Whether the rain fix last made rain fall (free roam) or gave the presets back (a mission).
+    rain_fixing: bool,
+    last_rain_check: u64,
+    rain_problem_logged: bool,
+    last_clock_min: Option<i64>,
+    /// The weather clock: weather ms of play (carried over restarts in the state file).
+    weather_ms: u64,
+    last_timer: Option<u64>,
+    state_path: Option<PathBuf>,
+    /// The saved weather, until the engine starts and carries on from it.
+    pending: Option<brain::Saved>,
+    last_state_save: u64,
+}
+
+/// Game memory for the rain fix: guarded reads and an atomic swap.
+struct GameMem;
+
+impl rain::Mem for GameMem {
+    fn u32(&self, addr: usize) -> Option<u32> {
+        game::read(addr)
+    }
+    fn ptr(&self, addr: usize) -> Option<usize> {
+        game::read(addr)
+    }
+    fn f32(&self, addr: usize) -> Option<f32> {
+        game::read(addr)
+    }
+    fn swap(&mut self, addr: usize, old: usize, new: usize) -> bool {
+        game::cas_ptr(addr, old, new)
+    }
 }
 
 static RT: Mutex<Option<Runtime>> = Mutex::new(None);
@@ -108,7 +146,67 @@ impl Runtime {
             tour: None,
             next_flash: 0,
             last_rain_logged: -1.0,
+            rain: RainFix::default(),
+            rain_fixing: false,
+            last_rain_check: 0,
+            rain_problem_logged: false,
+            last_clock_min: None,
+            weather_ms: 0,
+            last_timer: None,
+            state_path: None,
+            pending: None,
+            last_state_save: 0,
         }
+    }
+
+    /// Reads where the weather was when the game last ran (`path`, the state file), to carry on.
+    pub fn load_state(&mut self, path: PathBuf) {
+        match std::fs::read_to_string(&path).ok().map(|t| state::parse(&t)) {
+            Some(Some(s)) => {
+                self.weather_ms = s.weather_ms;
+                self.pending = Some(s.saved);
+                log!("weather state found: carrying on where the weather was");
+            }
+            Some(None) => log!("{} is not a state the mod wrote: the weather starts afresh", path.display()),
+            None => log!("no weather state yet: the weather starts partway through a spell"),
+        }
+        self.state_path = Some(path);
+    }
+
+    /// Writes where the weather is to the state file.
+    fn save_state(&mut self, now: u64) {
+        self.last_state_save = now.max(1);
+        let (Some(path), Some(w)) = (self.state_path.as_ref(), self.weather.as_ref()) else { return };
+        let text = state::to_text(&State { weather_ms: self.weather_ms, saved: w.saved() });
+        let tmp = path.with_extension("state.tmp");
+        if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, path).is_err() {
+            dlog!("the weather state could not be written to {}", path.display());
+        }
+    }
+
+    /// Weather minutes per real minute of play (twice as many with the development fast clock).
+    fn speed(&self) -> u64 {
+        brain::WEATHER_MINUTES_PER_REAL_MINUTE * if self.fast() { 2 } else { 1 }
+    }
+
+    /// Weather minutes as real minutes of play, for the log.
+    fn real(&self, weather_min: i64) -> String {
+        let m = weather_min.max(0) as u64 / self.speed();
+        if m >= 60 { format!("{}h{:02}", m / 60, m % 60) } else { format!("{m} min") }
+    }
+
+    /// The weather clock: play time, counted from the game timer while the game runs and
+    /// `counting` (in the world: not the menus or a loading screen; a pause adds nothing either),
+    /// carried over restarts. Never goes back.
+    fn weather_clock(&mut self, now_ms: u64, counting: bool) -> i64 {
+        if let Some(prev) = self.last_timer {
+            let d = now_ms.wrapping_sub(prev);
+            if counting && d > 0 && d <= MAX_TICK_GAP_MS {
+                self.weather_ms += d * self.speed();
+            }
+        }
+        self.last_timer = Some(now_ms);
+        (self.weather_ms / 60_000) as i64
     }
 
     /// What this build allows (before the game's data is loaded). `false`: nothing to do.
@@ -141,12 +239,12 @@ impl Runtime {
         self.possible = can_step && can_hold && can_clear && can_check && can_clock;
         if self.possible {
             log!(
-                "weather spells: {}% fair (the game's own weather for the chapter reached), the rest unsettled; spells of {} to {} in-game hours; variance {}{}",
+                "weather spells: {}% fair (the game's own weather for the chapter reached), the rest unsettled; spells of {} to {} minutes of play; variance {}{}",
                 self.cfg.fair_share,
-                self.cfg.spell_hours_min,
-                self.cfg.spell_hours_max,
+                self.cfg.spell_minutes_min,
+                self.cfg.spell_minutes_max,
                 self.cfg.variance.name(),
-                if self.fast() { "; DEVELOPMENT FAST CLOCK: an in-game hour lasts 10 real seconds for the mod" } else { "" }
+                if self.fast() { "; DEVELOPMENT FAST CLOCK: the weather runs twice as fast" } else { "" }
             );
         } else {
             log!("the mod can't run in this build (a command or engine function it needs is missing)");
@@ -234,14 +332,35 @@ impl Runtime {
             if missing.is_empty() { String::new() } else { format!("; not in this game: {}", missing.join(", ")) }
         );
         if available.iter().filter(|k| !k.is_fair()).count() >= 3 {
+            let per = brain::WEATHER_MINUTES_PER_REAL_MINUTE;
             let tuning = brain::Tuning::new(
                 self.cfg.variance,
                 self.cfg.hurricanes,
                 self.cfg.fair_share,
-                (self.cfg.spell_hours_min, self.cfg.spell_hours_max),
+                (self.cfg.spell_minutes_min * per, self.cfg.spell_minutes_max * per),
                 self.fast(),
             );
             let mut engine = brain::Engine::new(tuning, self.seed, available);
+            let clock_min = (self.weather_ms / 60_000) as i64;
+            if let Some(saved) = self.pending.take() {
+                if engine.restore(saved, clock_min) {
+                    let spell = engine.spell.unwrap();
+                    log!(
+                        "carrying on: {} ({} left){}",
+                        spell.kind.name(),
+                        self.real(spell.end_min - clock_min),
+                        engine.current.filter(|_| spell.kind != SpellKind::Fair).map_or(String::new(), |k| format!(
+                            ", {} ({} left)",
+                            k.name(),
+                            self.real(engine.current_end_min - clock_min)
+                        ))
+                    );
+                } else {
+                    log!("the saved weather doesn't fit the settings now: a new spell starts");
+                }
+            }
+            // Coming in: the weather is there at once (a new spell starts partway through).
+            engine.snap_next();
             if let Some(k) = self.cfg.force {
                 if engine.available.contains(&k) {
                     engine.forced = Some(k);
@@ -276,9 +395,8 @@ impl Runtime {
         }
     }
 
-    /// In-game minutes, and the hour. With the development fast clock, minutes run 6 per real
-    /// second (from the game timer) instead.
-    fn clock(&mut self, now_ms: u64) -> (i64, u32) {
+    /// The game's clock in in-game minutes (only to notice loads), and the hour (night fog).
+    fn game_clock(&mut self) -> (i64, u32) {
         // SAFETY: no arguments.
         let (y, mo, d, h, mi) = unsafe {
             (
@@ -289,9 +407,6 @@ impl Runtime {
                 self.n.u32(id::GET_CLOCK_MINUTES, &[]).unwrap_or(0).min(59),
             )
         };
-        if self.fast() {
-            return ((now_ms / 1000 * FAST_MINUTES_PER_SECOND) as i64, h);
-        }
         (brain::clock_minutes(y, mo, d, h, mi), h)
     }
 
@@ -337,6 +452,46 @@ impl Runtime {
             log!("{}", if m { "story mission started: the mission's weather plays" } else { "story mission over" });
         }
         self.in_mission = m;
+    }
+
+    /// The rain fix: rain weathers with dry presets get the game's own rainy ones in free roam,
+    /// and story missions get the game's presets back (at once when one starts).
+    fn rain_fix(&mut self, now: u64) {
+        if !self.cfg.rain_fix || !self.data_ready {
+            return;
+        }
+        let fix = !self.in_mission;
+        if fix == self.rain_fixing && now.wrapping_sub(self.last_rain_check) < RAIN_CHECK_MS && self.last_rain_check != 0 {
+            return;
+        }
+        self.last_rain_check = now.max(1);
+        self.rain_fixing = fix;
+        let Some((table, count)) = self.eng.type_table() else { return };
+        let r = self.rain.update(&mut GameMem, table, count, fix);
+        if let Some(p) = r.problem {
+            if !self.rain_problem_logged {
+                self.rain_problem_logged = true;
+                log!("rain fix: {p}");
+            }
+        }
+        if !r.fixed.is_empty() {
+            log!("rain fix: {} rain weathers given the game's own rainy presets (theirs were dry)", r.fixed.len());
+            if self.cfg.dev {
+                let types = self.eng.weather_types();
+                let list: Vec<String> = r
+                    .fixed
+                    .iter()
+                    .map(|&(i, k)| format!("#{i} {} ({})", types.get(i).map_or("?".into(), |&h| brain::hash_name(h)), brain::hash_name(k)))
+                    .collect();
+                dlog!("rain fix: {}", list.join(", "));
+            }
+        }
+        if r.restored > 0 {
+            log!("rain fix: the game's own presets back for the story mission ({} types)", r.restored);
+        }
+        if r.dropped > 0 {
+            dlog!("rain fix: the game wrote {} of the presets again (a load?)", r.dropped);
+        }
     }
 
     fn holder(&self) -> Holder {
@@ -582,10 +737,11 @@ impl Runtime {
         }
         self.last_spell = Some((s.kind, s.start_min));
         let first = match w.current {
-            Some(k) if s.kind != SpellKind::Fair => format!(", starting with {} for {}", k.name(), hours(w.current_end_min - l.clock_min)),
+            Some(k) if s.kind != SpellKind::Fair => format!(", starting with {} for {}", k.name(), self.real(w.current_end_min - l.clock_min)),
             _ => String::new(),
         };
-        log!("spell: {} for {} (in-game){first}", s.kind.name(), hours(s.end_min - s.start_min));
+        let partway = if s.start_min < l.clock_min - 1 { format!(" ({} of it already gone: coming in partway)", self.real(l.clock_min - s.start_min)) } else { String::new() };
+        log!("spell: {} for {}{partway}{first}", s.kind.name(), self.real(s.end_min - s.start_min));
     }
 
     fn keys(&mut self, look: &Look) {
@@ -640,8 +796,9 @@ impl Runtime {
         let persist = self.eng.persisting();
         let w = self.weather.as_ref();
         log!(
-            "status: rain at the camera {}, game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
+            "status: rain at the camera {} (rain fix: {} types), game weather {} -> {} ({:.0}%), hour {}, season {} ({season:#010x}/{cycle:#010x}), held index {:?} ({:?}), mission {}, quiet {}, mod {:?}, spell {} ({} left), weather {} ({} left), holding {:?}, {} changes, {} spells, {} ticks, {} faults",
             self.eng.rain_now().map_or("-".to_string(), |r| format!("{r:.2}")),
+            self.rain.active(),
             brain::hash_name(l.from),
             brain::hash_name(l.to),
             l.blend * 100.0,
@@ -653,9 +810,9 @@ impl Runtime {
             l.quiet,
             w.map(|w| w.idle),
             w.and_then(|w| w.spell).map_or("-", |s| s.kind.name()),
-            w.and_then(|w| w.spell_left(l)).map_or("-".into(), hours),
+            w.and_then(|w| w.spell_left(l)).map_or("-".into(), |m| self.real(m)),
             w.and_then(|w| w.current).map_or("-", |k| k.name()),
-            w.and_then(|w| w.weather_left(l)).map_or("-".into(), hours),
+            w.and_then(|w| w.weather_left(l)).map_or("-".into(), |m| self.real(m)),
             w.and_then(|w| w.held).map(|k| k.name()),
             w.map_or(0, |w| w.changes),
             w.map_or(0, |w| w.spells),
@@ -669,9 +826,17 @@ impl Runtime {
         let now = self.now_ms();
         self.resolve_data(now);
         self.check_mission(now);
+        self.rain_fix(now);
         let quiet = self.quiet();
         let (from, to, blend) = self.weather_state();
-        let (clock_min, hour) = self.clock(now);
+        let (game_min, hour) = self.game_clock();
+        if let Some(last) = self.last_clock_min {
+            if game_min < last - brain::CLOCK_BACK_MIN && self.weather.is_some() {
+                log!("the game's clock went back {} (a save or checkpoint loaded?): the weather carries on", hours(last - game_min));
+            }
+        }
+        self.last_clock_min = Some(game_min);
+        let clock_min = self.weather_clock(now, self.data_ready && !quiet);
         let look = Look { now_ms: now, clock_min, busy: self.in_mission, quiet, from, to, blend, holder: self.holder(), hour };
 
         if !self.first_tick_logged {
@@ -720,8 +885,12 @@ impl Runtime {
             );
             self.last_idle = Some(idle);
         }
+        let changed = act != Act::Nothing;
         self.apply(act);
         self.log_spell(&look);
+        if changed || now.wrapping_sub(self.last_state_save) >= STATE_SAVE_MS {
+            self.save_state(now);
+        }
         // In a fair spell, keep the game on its fair season (a mission may have changed it).
         if fair && idle == brain::Idle::Running && !quiet && now.wrapping_sub(self.last_fair_check) >= FAIR_SEASON_CHECK_MS {
             self.last_fair_check = now;

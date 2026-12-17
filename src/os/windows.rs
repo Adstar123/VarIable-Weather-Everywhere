@@ -15,6 +15,7 @@ unsafe extern "C" {
     pub fn vwe_call_void_u8(f: *mut c_void, a: u8) -> i32;
     pub fn vwe_call_void_u32_u8(f: *mut c_void, a: u32, b: u8) -> i32;
     pub fn vwe_call_void(f: *mut c_void) -> i32;
+    pub fn vwe_cas_ptr(dst: *mut *mut c_void, expected: *mut c_void, desired: *mut c_void, seen: *mut *mut c_void) -> i32;
 }
 
 /// Calls the script command bound to `handler`. 0, or the exception code it raised.
