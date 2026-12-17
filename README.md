@@ -88,6 +88,18 @@ Everything else is the same: the game image is named the same way, the script co
 the same way, and the settings file and `VarIableWeather.log` sit next to the DLL. If it works (or
 doesn't) for you under VODKA, please open an issue with your `VarIableWeather.log`.
 
+### Under larp-more-better
+
+The mods folder is the usual one, beside `bin` and `options.ini`. **Turn off its built-in weather
+fix**: it is the same one as VODKA's Weather Fix and lets go of held weather after two minutes.
+`weather_fix = off` in `options.ini` (Weather correction in its Desktop Launcher) does it, but its
+presets turn it back on, so the sure way is this line in `env.ini`, beside `options.ini` (create
+the file if it isn't there):
+
+```
+LARP_WEATHER_FIX = 0
+```
+
 ## Settings (`VarIableWeather.ini`)
 
 | Setting | Default | |
