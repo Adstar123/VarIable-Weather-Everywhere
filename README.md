@@ -4,7 +4,7 @@
 
 More weather, and more varied weather, for a game running on PC
 under **larp** and its forks (LarpCity and others). One DLL dropped into larp's `mods` folder: no
-launcher, no script hook, no mod menu.
+launcher, no script hook, no mod menu. On Linux it is a native `.so` for **PengVIn**.
 
 On the games version the weather barely changes. The game picks each day's weather from a *season*, and the
 season comes from the story chapter you've reached. Chapter 1 is a mostly clear winter, and on this
@@ -100,6 +100,18 @@ the file if it isn't there):
 LARP_WEATHER_FIX = 0
 ```
 
+### Under PengVIn (Linux)
+
+This needs a PengVIn with native mods.
+
+1. Unpack `VarIableWeather-<version>-pengvin.zip` and copy the `VarIableWeather` folder (`libVarIableWeather.so`, `mod.toml` and
+   `VarIableWeather.ini`) into your mods folder.
+2. Turn the mod on in **PengVIn Launcher → Mods** (new mods start off), then start the game.
+
+The settings are in the `VarIableWeather.ini` in that folder. The log is in `.pengvin/logs/` in the
+mods folder, and `VarIableWeather.state` in `.pengvin/data/`, so it stays when you replace the mod's
+folder. The development keys show a short message instead of a beep.
+
 ## Settings (`VarIableWeather.ini`)
 
 | Setting | Default | |
@@ -151,6 +163,10 @@ larp loads the DLL before the game starts. A thread waits for larp to map the ga
 3. **Detours `PLAYER_PED_ID`.** Nearly every game script calls it every frame, so about 30 times a
    second the mod runs on a game script thread, where the script commands may be called.
 
+Under PengVIn the mod host does most of this: it says where the game is, looks script commands up by
+ID, and calls the mod every frame on the game's script thread, so there is no detour. The engine
+sites are checked the same way. `src/os/` holds what differs between the two.
+
 Weather changes go through the game's own commands, each of which takes the game's weather lock:
 
 * A change starts the game's own timed transition (`SET_WEATHER_TYPE` with blend and seconds),
@@ -178,7 +194,8 @@ season of the chapter the save has reached (from the game's story flags, read wi
 `IS_STORY_FLAG_SET`), as the game's own season script would. Story missions are
 recognised by their controller script being in the script thread table.
 
-Every call into the game is wrapped in structured exception handling (`src/guard.c`). A command
+Every call into the game is wrapped in structured exception handling (`src/guard.c`), or under
+PengVIn made through its guarded calls. A command
 that faults is logged instead of crashing the game, and after 20 faults the mod stops itself.
 
 The weather logic in `src/brain.rs` makes no game calls, so it is unit-tested: `cargo test`.
@@ -197,6 +214,10 @@ cargo run --release --example offline_check -- "G:\game_scarlett_master.exe"
 
 This needs Rust (MSVC toolchain) and the Visual Studio C++ build tools (for MinHook and
 `guard.c`).
+
+On Linux it needs only Rust. `scripts/package.sh` tests, builds `target/release/libVarIableWeather.so`
+and puts the folder to copy in `dist/`. `.github/workflows/pengvin.yml` does the same for each
+published release and adds the ZIP to it.
 
 ## Credits
 
