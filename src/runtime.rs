@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::brain::{self, Act, Holder, Kind, Look, Season, SpellKind};
+use crate::brain::{self, Act, Holder, Kind, Look, MissionFlag, Season, SpellKind};
 use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
 use crate::rain::{self, RainFix};
@@ -63,6 +63,9 @@ pub struct Runtime {
     last_mission_check: u64,
     in_mission: bool,
     mission_known: bool,
+    mission_flag: MissionFlag,
+    /// Something else holds a weather outside a mission: said once until it lets go.
+    other_hold_logged: bool,
     last_fair_check: u64,
     last_status: u64,
     last_idle: Option<brain::Idle>,
@@ -135,6 +138,8 @@ impl Runtime {
             last_mission_check: 0,
             in_mission: false,
             mission_known: false,
+            mission_flag: MissionFlag::default(),
+            other_hold_logged: false,
             last_fair_check: 0,
             last_status: 0,
             last_idle: None,
@@ -438,21 +443,40 @@ impl Runtime {
             return;
         }
         self.last_mission_check = now.max(1);
-        let Some(scripts) = self.eng.running_scripts() else {
-            if self.mission_known {
-                log!("the script table stopped being readable: missions can't be told apart now");
+        let controller = match self.eng.running_scripts() {
+            Some(scripts) => {
+                if !self.mission_known {
+                    log!("script table readable: {} scripts running", scripts.len());
+                }
+                self.mission_known = true;
+                scripts.contains(&MISSION_CONTROLLER)
             }
-            self.mission_known = false;
-            self.in_mission = false;
-            return;
+            None => {
+                if self.mission_known {
+                    log!("the script table stopped being readable: only the mission flag tells missions apart now");
+                }
+                self.mission_known = false;
+                false
+            }
         };
-        if !self.mission_known {
-            log!("script table readable: {} scripts running", scripts.len());
+        // Missions without the story mission controller still set the game's mission flag.
+        // SAFETY: on the tick (a game script thread); no arguments.
+        let flag_now = unsafe { self.n.bool(id::GET_MISSION_FLAG) };
+        let was_stuck = self.mission_flag.stuck;
+        let flag = self.mission_flag.update(flag_now, now);
+        if self.mission_flag.stuck && !was_stuck {
+            log!("the game's mission flag has been on for an hour: taken as left on by a script, the weather carries on");
         }
-        self.mission_known = true;
-        let m = scripts.contains(&MISSION_CONTROLLER);
+        let m = controller || flag;
         if m != self.in_mission {
-            log!("{}", if m { "story mission started: the mission's weather plays" } else { "story mission over" });
+            if m {
+                log!(
+                    "{}: the mission's weather plays",
+                    if controller { "story mission started" } else { "mission started (the game's mission flag)" }
+                );
+            } else {
+                log!("mission over");
+            }
         }
         self.in_mission = m;
     }
@@ -873,6 +897,16 @@ impl Runtime {
         }
         self.lightning(&look);
         let Some(w) = self.weather.as_mut() else { return };
+        // The engine takes the weather back from anything else outside a mission (a menu, or a
+        // mission the mod can't see): say so once, naming the weather it held.
+        let other = look.holder == Holder::Other && !look.busy && !look.quiet && w.held.is_some();
+        if other && !self.other_hold_logged {
+            log!(
+                "weather: something else holds {} outside a mission (a menu, or a mission the mod can't see?): blending ours back",
+                brain::hash_name(look.shown())
+            );
+        }
+        self.other_hold_logged = other || (self.other_hold_logged && look.holder == Holder::Other);
         let act = w.tick(&look);
         if w.blends_broken != self.blends_broken_logged {
             self.blends_broken_logged = w.blends_broken;
@@ -891,7 +925,7 @@ impl Runtime {
                 "mod: {}",
                 match idle {
                     brain::Idle::Running => "running",
-                    brain::Idle::Busy => "paused for a story mission",
+                    brain::Idle::Busy => "paused for a mission",
                     brain::Idle::Settling => "mission over, taking over again shortly",
                     brain::Idle::Off => "off",
                 }

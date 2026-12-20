@@ -506,6 +506,41 @@ pub enum Holder {
     Unknown,
 }
 
+/// The game's mission flag (`SET_MISSION_FLAG`), which missions set while they run, also the
+/// ones without the story mission controller. Only scripts clear it, so it counts once it has
+/// been seen off this session, and not for longer than [`MissionFlag::STUCK_MS`] on end.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissionFlag {
+    seen_off: bool,
+    on_since: Option<u64>,
+    /// On for too long: taken as left on by a script.
+    pub stuck: bool,
+}
+
+impl MissionFlag {
+    /// An hour of game time.
+    pub const STUCK_MS: u64 = 60 * 60_000;
+
+    /// `on`: the flag now (`None`: it can't be read). `true`: a mission is running.
+    pub fn update(&mut self, on: Option<bool>, now_ms: u64) -> bool {
+        match on {
+            None => false,
+            Some(false) => {
+                self.seen_off = true;
+                self.on_since = None;
+                self.stuck = false;
+                false
+            }
+            Some(true) if !self.seen_off => false,
+            Some(true) => {
+                let since = *self.on_since.get_or_insert(now_ms);
+                self.stuck = now_ms.saturating_sub(since) >= Self::STUCK_MS;
+                !self.stuck
+            }
+        }
+    }
+}
+
 /// One look at the game, each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -1641,5 +1676,31 @@ mod tests {
         let mut f = engine(40);
         assert!(f.restore(saved(SpellKind::Fair, None), 100));
         assert_eq!(f.tick(&look(0, 101, false, Holder::Nobody)), Act::Nothing);
+    }
+
+    #[test]
+    fn the_mission_flag_counts_once_it_has_been_seen_off() {
+        let mut f = MissionFlag::default();
+        // On from the start (a script that never let go of it): not taken as a mission.
+        assert!(!f.update(Some(true), 0));
+        assert!(!f.update(Some(false), 1_000));
+        assert!(f.update(Some(true), 2_000));
+        assert!(!f.update(Some(false), 3_000));
+        assert!(!f.update(None, 4_000));
+    }
+
+    #[test]
+    fn a_mission_flag_left_on_for_an_hour_stops_counting_until_it_goes_off() {
+        let mut f = MissionFlag::default();
+        f.update(Some(false), 0);
+        assert!(f.update(Some(true), 10));
+        assert!(f.update(Some(true), 10 + MissionFlag::STUCK_MS - 1));
+        assert!(!f.stuck);
+        assert!(!f.update(Some(true), 10 + MissionFlag::STUCK_MS));
+        assert!(f.stuck);
+        assert!(!f.update(Some(true), 10 + 2 * MissionFlag::STUCK_MS));
+        assert!(!f.update(Some(false), 20 + 2 * MissionFlag::STUCK_MS));
+        assert!(!f.stuck);
+        assert!(f.update(Some(true), 30 + 2 * MissionFlag::STUCK_MS));
     }
 }

@@ -37,8 +37,8 @@ This mod fixes that, without making you play further into the story. The weather
   because the precipitation presets they point at are dry. The mod gives each of them the game's
   own rainy preset of its kind (drizzle, rain, shower, thunderstorm, hurricane), so rain weather
   rains, the game's own rain in fair spells included (`rain_fix`).
-* **Story missions are left alone.** When a story mission starts, the mod hands the weather back
-  so the mission plays with its own weather. It takes over again about 20 seconds after the
+* **Missions are left alone.** When a mission starts, the mod hands the weather back so the
+  mission plays with its own weather. It takes over again about 20 seconds after the
   mission ends. Loading screens, fades and character switches pause it without undoing anything.
 
 The game's weather drifts across the map: after a change, the new clouds and rain form nearby and
@@ -192,7 +192,10 @@ day. A fair spell lets go and,
 with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
 season of the chapter the save has reached (from the game's story flags, read with the read-only
 `IS_STORY_FLAG_SET`), as the game's own season script would. Story missions are
-recognised by their controller script being in the script thread table.
+recognised by their controller script being in the script thread table, and missions without
+it by the game's mission flag (`GET_MISSION_FLAG`, the flag missions set with `SET_MISSION_FLAG`
+while they run). The flag counts only once it has been seen off in the session, and not for
+more than an hour on end, since only scripts clear it.
 
 Every call into the game is wrapped in structured exception handling (`src/guard.c`), or under
 PengVIn made through its guarded calls. A command

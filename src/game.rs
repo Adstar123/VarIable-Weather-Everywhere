@@ -283,8 +283,12 @@ pub mod id {
     /// `(u32 flag) -> bool`: the read-only story flag lookup (not 0x622C67FF3C2BDB16, which
     /// removes flags).
     pub const IS_STORY_FLAG_SET: u64 = 0xD0D3_FDB7_0A5F_EE95;
+    /// `() -> bool`: the mission flag that missions set while they run. Its handler reads the byte
+    /// that `SET_MISSION_FLAG` (0xA57D0A7C46C570F5, VIper) writes, under the same lock (1.0.2.1:
+    /// handler 0x3E86CF0, getter 0x3EB0740, setter 0x3E95DD0, the byte at 0x98F84A8).
+    pub const GET_MISSION_FLAG: u64 = 0xDDDB_538E_4C47_4272;
 
-    pub const ALL: [(u64, &str); 19] = [
+    pub const ALL: [(u64, &str); 20] = [
         (PLAYER_PED_ID, "PLAYER_PED_ID"),
         (GET_GAME_TIMER, "GET_GAME_TIMER"),
         (GET_CLOCK_HOURS, "GET_CLOCK_HOURS"),
@@ -304,6 +308,7 @@ pub mod id {
         (IS_PLAYER_SWITCH_IN_PROGRESS, "IS_PLAYER_SWITCH_IN_PROGRESS"),
         (FORCE_LIGHTNING_FLASH, "FORCE_LIGHTNING_FLASH"),
         (IS_STORY_FLAG_SET, "IS_STORY_FLAG_SET"),
+        (GET_MISSION_FLAG, "GET_MISSION_FLAG"),
     ];
 }
 
