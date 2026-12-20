@@ -59,6 +59,44 @@ pub fn plausible(p: usize) -> bool {
     (0x1_0000..0x7FFF_FFFF_0000).contains(&p) && p & 7 == 0
 }
 
+/// In a script program (VIper's layout): its module name hash, and the modules it links.
+const PROGRAM_HASH: usize = 16;
+const PROGRAM_IMPORT_COUNT: usize = 324;
+const PROGRAM_IMPORTS: usize = 328;
+const PROGRAM_IMPORT_STRIDE: usize = 24;
+/// The most programs looked at (VIper's bound).
+const MAX_PROGRAMS: usize = 400;
+
+/// The name hashes of the programs `roots` and of every module they link, each once. The game
+/// runs few script threads, and most scripts (the story mission controller among them) are
+/// modules a thread links, not threads of their own.
+pub fn linked_modules(roots: &[usize]) -> Vec<u32> {
+    let mut progs: Vec<usize> = Vec::new();
+    for &p in roots {
+        if plausible(p) && !progs.contains(&p) {
+            progs.push(p);
+        }
+    }
+    let mut i = 0;
+    while i < progs.len() && progs.len() < MAX_PROGRAMS {
+        let p = progs[i];
+        i += 1;
+        let n = read::<u32>(p + PROGRAM_IMPORT_COUNT).unwrap_or(0) as usize;
+        let Some(table) = read::<usize>(p + PROGRAM_IMPORTS) else { continue };
+        if n == 0 || n > 1000 || !plausible(table) {
+            continue;
+        }
+        for k in 0..n {
+            if let Some(m) = read::<usize>(table + PROGRAM_IMPORT_STRIDE * k) {
+                if plausible(m) && !progs.contains(&m) && progs.len() < MAX_PROGRAMS {
+                    progs.push(m);
+                }
+            }
+        }
+    }
+    progs.iter().filter_map(|&p| read::<u32>(p + PROGRAM_HASH)).collect()
+}
+
 // ------------------------------------------------------------------------------------------------
 // The image
 // ------------------------------------------------------------------------------------------------
@@ -618,9 +656,12 @@ impl Engine {
         code == 0
     }
 
-    /// The name hashes of the running script threads (`None`: the table can't be read).
-    pub fn running_scripts(&self) -> Option<Vec<u32>> {
-        // Script thread fields (VIper's layout): name hash, state (1 to 3 while running), id.
+    /// The running script threads (how many) and the name hashes of those threads and of every
+    /// module they link (`None`: the table can't be read).
+    pub fn running_scripts(&self) -> Option<(usize, Vec<u32>)> {
+        // Script thread fields (VIper's layout): its program, name hash, state (1 to 3 while
+        // running), id.
+        const PROGRAM: usize = 624;
         const NAME_HASH: usize = 0x2B8;
         const STATE: usize = 836;
         const ID: usize = 840;
@@ -631,6 +672,7 @@ impl Engine {
             return None;
         }
         let mut out = Vec::with_capacity(n);
+        let mut programs = Vec::new();
         for i in 0..n.min(1024) {
             let Some(p) = read::<usize>(table + 8 * i) else { continue };
             if !plausible(p) {
@@ -644,7 +686,59 @@ impl Engine {
             if let Some(h) = read::<u32>(p + NAME_HASH) {
                 out.push(h);
             }
+            if let Some(prog) = read::<usize>(p + PROGRAM) {
+                programs.push(prog);
+            }
         }
-        Some(out)
+        let threads = out.len();
+        for h in linked_modules(&programs) {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+        Some((threads, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fake program: `hash` at +16 and an import table of `imports` (24 bytes an entry).
+    fn program(hash: u32, imports: &[usize]) -> (Vec<u64>, Vec<u64>) {
+        let mut table = vec![0u64; 3 * imports.len().max(1)];
+        for (k, &m) in imports.iter().enumerate() {
+            table[3 * k] = m as u64;
+        }
+        let mut p = vec![0u64; 64];
+        let bytes = p.as_mut_ptr() as *mut u8;
+        // SAFETY: inside the 512-byte buffer.
+        unsafe {
+            (bytes.add(16) as *mut u32).write(hash);
+            (bytes.add(324) as *mut u32).write(imports.len() as u32);
+            (bytes.add(328) as *mut usize).write(table.as_ptr() as usize);
+        }
+        (p, table)
+    }
+
+    #[test]
+    fn modules_linked_by_a_running_program_are_found_once_each() {
+        let (c, _ct) = program(0xCCCC, &[]);
+        let (mut b, _bt) = program(0xB63F_E7D7, &[]);
+        let (a, _at) = program(0xAAAA, &[b.as_ptr() as usize, c.as_ptr() as usize]);
+        // A loop back to the root is not followed twice.
+        let (b2, _bt2) = program(0xB63F_E7D7, &[a.as_ptr() as usize]);
+        b.copy_from_slice(&b2);
+        assert_eq!(linked_modules(&[a.as_ptr() as usize]), vec![0xAAAA, 0xB63F_E7D7, 0xCCCC]);
+    }
+
+    #[test]
+    fn an_import_count_out_of_range_is_not_followed() {
+        let (b, _bt) = program(0xBBBB, &[]);
+        let (a, _at) = program(0xAAAA, &[b.as_ptr() as usize]);
+        let mut a = a;
+        // SAFETY: inside the buffer.
+        unsafe { ((a.as_mut_ptr() as *mut u8).add(324) as *mut u32).write(5000) };
+        assert_eq!(linked_modules(&[a.as_ptr() as usize, 0]), vec![0xAAAA]);
     }
 }

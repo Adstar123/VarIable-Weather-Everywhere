@@ -64,6 +64,8 @@ pub struct Runtime {
     in_mission: bool,
     mission_known: bool,
     mission_flag: MissionFlag,
+    /// The mission flag as last logged.
+    flag_logged: Option<bool>,
     /// Something else holds a weather outside a mission: said once until it lets go.
     other_hold_logged: bool,
     last_fair_check: u64,
@@ -139,6 +141,7 @@ impl Runtime {
             in_mission: false,
             mission_known: false,
             mission_flag: MissionFlag::default(),
+            flag_logged: Some(false),
             other_hold_logged: false,
             last_fair_check: 0,
             last_status: 0,
@@ -444,9 +447,9 @@ impl Runtime {
         }
         self.last_mission_check = now.max(1);
         let controller = match self.eng.running_scripts() {
-            Some(scripts) => {
+            Some((threads, scripts)) => {
                 if !self.mission_known {
-                    log!("script table readable: {} scripts running", scripts.len());
+                    log!("script table readable: {threads} script threads running, {} scripts with the modules they link", scripts.len());
                 }
                 self.mission_known = true;
                 scripts.contains(&MISSION_CONTROLLER)
@@ -462,6 +465,17 @@ impl Runtime {
         // Missions without the story mission controller still set the game's mission flag.
         // SAFETY: on the tick (a game script thread); no arguments.
         let flag_now = unsafe { self.n.bool(id::GET_MISSION_FLAG) };
+        if flag_now != self.flag_logged {
+            self.flag_logged = flag_now;
+            log!(
+                "the game's mission flag: {}",
+                match flag_now {
+                    Some(true) => "on",
+                    Some(false) => "off",
+                    None => "can't be read",
+                }
+            );
+        }
         let was_stuck = self.mission_flag.stuck;
         let flag = self.mission_flag.update(flag_now, now);
         if self.mission_flag.stuck && !was_stuck {
