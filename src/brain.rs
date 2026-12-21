@@ -517,6 +517,33 @@ pub struct MissionFlag {
     pub stuck: bool,
 }
 
+/// Whether a running mission has the weather. A mission that leaves the weather alone (a side
+/// job) doesn't stop the spells; one that sets its own weather, or clears the engine's, keeps the
+/// weather until it ends.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissionWeather {
+    took: bool,
+}
+
+impl MissionWeather {
+    /// `holder`: who holds the weather now; `ours`: whether the engine holds or blends one.
+    /// `true`: the mission has the weather (the engine steps aside).
+    pub fn update(&mut self, in_mission: bool, holder: Holder, ours: bool) -> bool {
+        if !in_mission {
+            self.took = false;
+            return false;
+        }
+        if !self.took {
+            self.took = match holder {
+                Holder::Us => false,
+                Holder::Nobody => ours,
+                Holder::Other | Holder::Unknown => true,
+            };
+        }
+        self.took
+    }
+}
+
 impl MissionFlag {
     /// An hour of game time.
     pub const STUCK_MS: u64 = 60 * 60_000;
@@ -771,6 +798,11 @@ impl Engine {
 
     fn ours(&self) -> bool {
         self.held.is_some() || self.blend.is_some()
+    }
+
+    /// Whether the engine holds or blends a weather of its own.
+    pub fn holds(&self) -> bool {
+        self.ours()
     }
 
     /// Lets go of the weather; whether a hold of ours has to be released.
@@ -1702,5 +1734,30 @@ mod tests {
         assert!(!f.update(Some(false), 20 + 2 * MissionFlag::STUCK_MS));
         assert!(!f.stuck);
         assert!(f.update(Some(true), 30 + 2 * MissionFlag::STUCK_MS));
+    }
+
+    #[test]
+    fn a_mission_that_leaves_the_weather_alone_does_not_stop_the_spells() {
+        let mut m = MissionWeather::default();
+        assert!(!m.update(false, Holder::Other, true));
+        // A side job: the mission controller runs, the engine's hold stays.
+        assert!(!m.update(true, Holder::Us, true));
+        // In a fair spell nothing is held: the cycle running is the engine's own choice.
+        assert!(!m.update(true, Holder::Nobody, false));
+    }
+
+    #[test]
+    fn a_mission_that_sets_or_clears_the_weather_keeps_it_until_it_ends() {
+        let mut m = MissionWeather::default();
+        assert!(m.update(true, Holder::Other, true));
+        // The engine let go meanwhile: still the mission's.
+        assert!(m.update(true, Holder::Nobody, false));
+        assert!(m.update(true, Holder::Us, false));
+        assert!(!m.update(false, Holder::Other, false));
+        assert!(!m.update(true, Holder::Us, true));
+        // Clearing the engine's hold counts too.
+        assert!(m.update(true, Holder::Nobody, true));
+        let mut u = MissionWeather::default();
+        assert!(u.update(true, Holder::Unknown, true));
     }
 }

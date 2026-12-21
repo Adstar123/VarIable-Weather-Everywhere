@@ -37,9 +37,9 @@ This mod fixes that, without making you play further into the story. The weather
   because the precipitation presets they point at are dry. The mod gives each of them the game's
   own rainy preset of its kind (drizzle, rain, shower, thunderstorm, hurricane), so rain weather
   rains, the game's own rain in fair spells included (`rain_fix`).
-* **Missions are left alone.** When a mission starts, the mod hands the weather back so the
-  mission plays with its own weather. It takes over again about 20 seconds after the
-  mission ends. Loading screens, fades and character switches pause it without undoing anything.
+* **Missions are left alone.** When a mission sets its own weather, the mod hands the weather
+  back so the mission plays with it, and takes over again about 20 seconds after the mission
+  ends. Side jobs that leave the weather alone keep the mod's weather. Loading screens, fades and character switches pause it without undoing anything.
 
 The game's weather drifts across the map: after a change, the new clouds and rain form nearby and
 roll over you within a couple of real minutes, so each weather lasts long enough for its clouds
@@ -121,7 +121,7 @@ folder. The development keys show a short message instead of a beep.
 | `spell_minutes_min` / `spell_minutes_max` | `10` / `90` | How long a spell lasts, in real minutes of play. |
 | `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 6–16 minutes, few storm systems), `medium` (5–14), `high` (4–12, storm systems often), `extreme` (3–8, storm systems half the time). |
 | `hurricanes` | `1` | A rare hurricane in storm systems. |
-| `rain_fix` | `1` | Rain weathers whose precipitation preset is dry get the game's own rainy one, so the rain falls. Story missions keep the game's presets. |
+| `rain_fix` | `1` | Rain weathers whose precipitation preset is dry get the game's own rainy one, so the rain falls. Missions that set their own weather keep the game's presets. |
 | `force` | `none` | One weather all the time instead of the spells, e.g. `Thunderstorm`. |
 | `dev` | `0` | Development mode (below). |
 
@@ -182,7 +182,7 @@ rainy type whose preset is dry is pointed at the preset of the base type that ra
 and thunder at rain's, heavy rain and thunderstorms at the thunderstorm's, showers at the
 shower's, drizzle at the drizzle's, tropical storms at the hurricane's. Nothing changes unless
 those base presets are found by name and rain. Each change is an atomic compare-and-swap, so a
-value the game wrote is never overwritten, and story missions get the game's presets back.
+value the game wrote is never overwritten, and missions that set their own weather get the game's presets back.
 
 Spells are timed on the mod's own clock: play time from the game timer, counted only in the world
 (not in menus, on loading screens or while paused) and saved with the spell and weather to
@@ -191,11 +191,12 @@ whenever a save, a checkpoint or a mission sets them, and run at different speed
 day. A fair spell lets go and,
 with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
 season of the chapter the save has reached (from the game's story flags, read with the read-only
-`IS_STORY_FLAG_SET`), as the game's own season script would. Story missions are
-recognised by their controller script being in the script thread table, and missions without
-it by the game's mission flag (`GET_MISSION_FLAG`, the flag missions set with `SET_MISSION_FLAG`
-while they run). The flag counts only once it has been seen off in the session, and not for
-more than an hour on end, since only scripts clear it.
+`IS_STORY_FLAG_SET`), as the game's own season script would. Missions are recognised by the
+mission controller module being loaded: the game runs few script threads, and the controller is
+one of the modules a thread links (found as VIper finds it). The game's mission flag
+(`GET_MISSION_FLAG`, what `SET_MISSION_FLAG` sets) counts too, once it has been seen off in the
+session and for no more than an hour on end, since only scripts clear it. The mod steps aside
+only once the mission sets its own weather (or clears the mod's), until the mission ends.
 
 Every call into the game is wrapped in structured exception handling (`src/guard.c`), or under
 PengVIn made through its guarded calls. A command

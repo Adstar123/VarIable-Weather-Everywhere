@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::brain::{self, Act, Holder, Kind, Look, MissionFlag, Season, SpellKind};
+use crate::brain::{self, Act, Holder, Kind, Look, MissionFlag, MissionWeather, Season, SpellKind};
 use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
 use crate::rain::{self, RainFix};
@@ -62,6 +62,9 @@ pub struct Runtime {
     clear_by_engine: bool,
     last_mission_check: u64,
     in_mission: bool,
+    /// The running mission has the weather (it set its own or cleared ours): the spells wait.
+    mission_weather: MissionWeather,
+    mission_busy: bool,
     mission_known: bool,
     mission_flag: MissionFlag,
     /// The mission flag as last logged.
@@ -139,6 +142,8 @@ impl Runtime {
             clear_by_engine: false,
             last_mission_check: 0,
             in_mission: false,
+            mission_weather: MissionWeather::default(),
+            mission_busy: false,
             mission_known: false,
             mission_flag: MissionFlag::default(),
             flag_logged: Some(false),
@@ -485,8 +490,8 @@ impl Runtime {
         if m != self.in_mission {
             if m {
                 log!(
-                    "{}: the mission's weather plays",
-                    if controller { "story mission started" } else { "mission started (the game's mission flag)" }
+                    "{}: the spells go on unless it sets its own weather",
+                    if controller { "mission started" } else { "mission started (the game's mission flag)" }
                 );
             } else {
                 log!("mission over");
@@ -496,12 +501,12 @@ impl Runtime {
     }
 
     /// The rain fix: rain weathers with dry presets get the game's own rainy ones in free roam,
-    /// and story missions get the game's presets back (at once when one starts).
+    /// and a mission that sets its own weather gets the game's presets back (at once).
     fn rain_fix(&mut self, now: u64) {
         if !self.cfg.rain_fix || !self.data_ready {
             return;
         }
-        let fix = !self.in_mission;
+        let fix = !self.mission_busy;
         if fix == self.rain_fixing && now.wrapping_sub(self.last_rain_check) < RAIN_CHECK_MS && self.last_rain_check != 0 {
             return;
         }
@@ -528,7 +533,7 @@ impl Runtime {
             }
         }
         if r.restored > 0 {
-            log!("rain fix: the game's own presets back for the story mission ({} types)", r.restored);
+            log!("rain fix: the game's own presets back for the mission ({} types)", r.restored);
         }
         if r.dropped > 0 {
             dlog!("rain fix: the game wrote {} of the presets again (a load?)", r.dropped);
@@ -822,7 +827,7 @@ impl Runtime {
             if act == Act::Nothing && i != 3 {
                 log!(
                     "key: {what}: not now ({})",
-                    if look.busy { "a story mission runs" } else if look.quiet { "the screen is loading or faded" } else { "the mod is switched off" }
+                    if look.busy { "a mission has the weather" } else if look.quiet { "the screen is loading or faded" } else { "the mod is switched off" }
                 );
             } else {
                 log!("key: {what}");
@@ -867,6 +872,13 @@ impl Runtime {
         let now = self.now_ms();
         self.resolve_data(now);
         self.check_mission(now);
+        let holder = self.holder();
+        let ours = self.weather.as_ref().is_some_and(|w| w.holds());
+        let was_busy = self.mission_busy;
+        self.mission_busy = self.mission_weather.update(self.in_mission, holder, ours);
+        if self.mission_busy && !was_busy {
+            log!("the mission set its own weather: it plays until the mission is over");
+        }
         self.rain_fix(now);
         let quiet = self.quiet();
         let (from, to, blend) = self.weather_state();
@@ -878,7 +890,7 @@ impl Runtime {
         }
         self.last_clock_min = Some(game_min);
         let clock_min = self.weather_clock(now, self.data_ready && !quiet);
-        let look = Look { now_ms: now, clock_min, busy: self.in_mission, quiet, from, to, blend, holder: self.holder(), hour };
+        let look = Look { now_ms: now, clock_min, busy: self.mission_busy, quiet, from, to, blend, holder, hour };
 
         if !self.first_tick_logged {
             self.first_tick_logged = true;
