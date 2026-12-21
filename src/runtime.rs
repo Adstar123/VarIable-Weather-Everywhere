@@ -873,7 +873,7 @@ impl Runtime {
         self.resolve_data(now);
         self.check_mission(now);
         let holder = self.holder();
-        let ours = self.weather.as_ref().is_some_and(|w| w.holds());
+        let ours = self.weather.as_ref().is_some_and(|w| w.holding());
         let was_busy = self.mission_busy;
         self.mission_busy = self.mission_weather.update(self.in_mission, holder, ours);
         if self.mission_busy && !was_busy {

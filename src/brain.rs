@@ -526,7 +526,8 @@ pub struct MissionWeather {
 }
 
 impl MissionWeather {
-    /// `holder`: who holds the weather now; `ours`: whether the engine holds or blends one.
+    /// `holder`: who holds the weather now; `ours`: whether the engine holds one
+    /// ([`Engine::holding`]).
     /// `true`: the mission has the weather (the engine steps aside).
     pub fn update(&mut self, in_mission: bool, holder: Holder, ours: bool) -> bool {
         if !in_mission {
@@ -800,9 +801,10 @@ impl Engine {
         self.held.is_some() || self.blend.is_some()
     }
 
-    /// Whether the engine holds or blends a weather of its own.
-    pub fn holds(&self) -> bool {
-        self.ours()
+    /// Whether the engine holds a weather (one blending in from the cycle is not held yet: then
+    /// nobody holds the weather, and that is the engine's own doing).
+    pub fn holding(&self) -> bool {
+        self.held.is_some()
     }
 
     /// Lets go of the weather; whether a hold of ours has to be released.
@@ -1759,5 +1761,20 @@ mod tests {
         assert!(m.update(true, Holder::Nobody, true));
         let mut u = MissionWeather::default();
         assert!(u.update(true, Holder::Unknown, true));
+    }
+
+    #[test]
+    fn the_engines_own_blend_from_the_cycle_is_not_a_mission_clearing_its_hold() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (240, 240), false), 6, Kind::ALL.to_vec());
+        // A blend from the cycle: nothing is held yet, so nobody holds the weather.
+        assert!(matches!(e.tick(&look(0, 0, false, Holder::Nobody)), Act::Step { .. }));
+        assert!(!e.holding());
+        let mut m = MissionWeather::default();
+        assert!(!m.update(true, Holder::Nobody, e.holding()));
+        // Once held, a mission clearing the hold does count.
+        let len = e.blend.unwrap().len_ms;
+        assert!(matches!(e.tick(&look(len, 1, false, Holder::Nobody)), Act::Hold(_)));
+        assert!(e.holding());
+        assert!(m.update(true, Holder::Nobody, e.holding()));
     }
 }
