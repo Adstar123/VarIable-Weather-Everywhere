@@ -17,6 +17,16 @@
 //! Spells last 10 to 90 real minutes by default (both kinds drawn alike, so the time share follows
 //! the odds). Within an unsettled spell each weather lasts a few minutes, sometimes half an hour.
 //!
+//! With `climate = florida` (the default) the weather follows the season the save is on (the
+//! chapter reached), the way Florida's year does: winter is the dry season (mostly fair; its
+//! unsettled spells are cold-front weather and the rare off-season storm); spring stays on the
+//! dry side and bright (the game's spring types have no thunder at all); summer is the wet
+//! season (heat haze, sun showers, heavy rain, and thunderstorms that build through the
+//! afternoon and peak from 13:00 to 19:00); autumn is the hurricane season (hurricanes in storm
+//! systems, thunderstorms, fog back in the small hours). Each season uses the game's own type
+//! for it (`am_*_sp`, `am_*_su`, `am_*_au`; the plain types in winter), so clouds, light and rain
+//! are the season's own. With `climate = off` one set of weathers runs all year, as before.
+//!
 //! During story missions (and loading / faded screens) nothing is changed; in a mission the mod
 //! lets go, so the mission plays with its own weather, and takes over again a little after.
 //! Coming in (the game started, a save loaded) the mod's weather is there at once, not blended.
@@ -43,68 +53,104 @@ pub mod hash {
     /// `am_tropical_storm`: the game's own type, no generic name maps to it. In the tour it put
     /// the most rain on the player (1.0, like the hurricane).
     pub const TROPICAL_STORM: u32 = 0x0669_5AA4;
+    /// `am_heavyrain`: the game's heavier rain (the rain fix gives it its rainy preset too).
+    pub const HEAVY_RAIN: u32 = 0xC989_B7CA;
+    /// `am_haze`: heat haze (the base type; summer and autumn have their own).
+    pub const HAZE: u32 = 0x1FE6_D881;
+    /// `am_thunder_lightning`: thunder and lightning, between thunder and a thunderstorm.
+    pub const THUNDER_LIGHTNING: u32 = 0xD321_9601;
+    /// `am_shower_clear_su`: a sun shower. It has no winter type: this is the kind's own hash
+    /// (summer's), as the kind only exists in the seasons that have it.
+    pub const SUN_SHOWER: u32 = 0x4049_FA3A;
+    /// `am_shower_mixed_su`: a shower with a mixed sky. Like sun showers, no winter type.
+    pub const SHOWER_MIXED: u32 = 0xABF2_18CE;
     pub const HAIL: u32 = 0x75A9_E268;
     pub const SANDSTORM: u32 = 0xB17F_6111;
 }
 
-/// The weathers the mod uses.
+/// The weathers the mod uses. Beyond the plain kinds it knows the game's own finer ones: heat
+/// haze, heavy rain, thunder and lightning, sun showers and mixed showers (all from the `am_`
+/// types, most of them seasonal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Sunny,
     Clear,
     Misty,
     Fog,
+    Haze,
     Clouds,
     Overcast,
     DarkOvercast,
     Drizzle,
     Shower,
+    ShowerMixed,
+    SunShower,
     Rain,
+    HeavyRain,
     Thunder,
+    ThunderLightning,
     Thunderstorm,
     TropicalStorm,
     Hurricane,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 19] = [
         Kind::Sunny,
         Kind::Clear,
         Kind::Misty,
         Kind::Fog,
+        Kind::Haze,
         Kind::Clouds,
         Kind::Overcast,
         Kind::DarkOvercast,
         Kind::Drizzle,
         Kind::Shower,
+        Kind::ShowerMixed,
+        Kind::SunShower,
         Kind::Rain,
+        Kind::HeavyRain,
         Kind::Thunder,
+        Kind::ThunderLightning,
         Kind::Thunderstorm,
         Kind::TropicalStorm,
         Kind::Hurricane,
     ];
 
+    /// The kind's base hash: its plain (winter) type. Sun showers and mixed showers have no
+    /// plain type; theirs is summer's (see [`kind_hash`] for the type of each season).
     pub const fn hash(self) -> u32 {
         match self {
             Kind::Sunny => hash::SUNNY,
             Kind::Clear => hash::CLEAR,
             Kind::Misty => hash::MISTY,
             Kind::Fog => hash::FOG,
+            Kind::Haze => hash::HAZE,
             Kind::Clouds => hash::CLOUDS,
             Kind::Overcast => hash::OVERCAST,
             Kind::DarkOvercast => hash::DARK_OVERCAST,
             Kind::Drizzle => hash::DRIZZLE,
             Kind::Shower => hash::SHOWER,
+            Kind::ShowerMixed => hash::SHOWER_MIXED,
+            Kind::SunShower => hash::SUN_SHOWER,
             Kind::Rain => hash::RAIN,
+            Kind::HeavyRain => hash::HEAVY_RAIN,
             Kind::Thunder => hash::THUNDER,
+            Kind::ThunderLightning => hash::THUNDER_LIGHTNING,
             Kind::Thunderstorm => hash::THUNDERSTORM,
             Kind::TropicalStorm => hash::TROPICAL_STORM,
             Kind::Hurricane => hash::HURRICANE,
         }
     }
 
+    /// The kind of any weather hash the game reports: the base types and every seasonal type
+    /// (`am_rain_su` is a rain, `am_hurricane_au` a hurricane).
     pub fn from_hash(h: u32) -> Option<Kind> {
-        Kind::ALL.iter().copied().find(|k| k.hash() == h)
+        if let Some(k) = Kind::ALL.iter().copied().find(|k| k.hash() == h) {
+            return Some(k);
+        }
+        let seasonal = [SeasonProfile::Winter, SeasonProfile::SpringEarly, SeasonProfile::Summer, SeasonProfile::Autumn];
+        Kind::ALL.iter().copied().find(|&k| seasonal.iter().any(|&p| kind_hash(k, p) == Some(h)))
     }
 
     pub const fn name(self) -> &'static str {
@@ -113,13 +159,18 @@ impl Kind {
             Kind::Clear => "Clear",
             Kind::Misty => "Misty",
             Kind::Fog => "Fog",
+            Kind::Haze => "Heat haze",
             Kind::Clouds => "Clouds",
             Kind::Overcast => "Overcast",
             Kind::DarkOvercast => "Dark overcast",
             Kind::Drizzle => "Drizzle",
             Kind::Shower => "Shower",
+            Kind::ShowerMixed => "Mixed shower",
+            Kind::SunShower => "Sun shower",
             Kind::Rain => "Rain",
+            Kind::HeavyRain => "Heavy rain",
             Kind::Thunder => "Thunder",
+            Kind::ThunderLightning => "Thunder and lightning",
             Kind::Thunderstorm => "Thunderstorm",
             Kind::TropicalStorm => "Tropical storm",
             Kind::Hurricane => "Hurricane",
@@ -141,8 +192,12 @@ impl Kind {
             self,
             Kind::Drizzle
                 | Kind::Shower
+                | Kind::ShowerMixed
+                | Kind::SunShower
                 | Kind::Rain
+                | Kind::HeavyRain
                 | Kind::Thunder
+                | Kind::ThunderLightning
                 | Kind::Thunderstorm
                 | Kind::TropicalStorm
                 | Kind::Hurricane
@@ -150,19 +205,21 @@ impl Kind {
     }
 
     pub const fn is_stormy(self) -> bool {
-        matches!(self, Kind::Thunder | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
+        matches!(self, Kind::Thunder | Kind::ThunderLightning | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
     }
 
-    /// How rough it is, 0 (fair) to 9 (hurricane): nearby levels are likelier next.
+    /// How rough it is, 0 (fair) to 9 (hurricane): nearby levels are likelier next. The kinds
+    /// added since the first table share a level with their nearest cousin (rain and heavy rain,
+    /// thunder and thunder-and-lightning), so every step between the old kinds weighs as before.
     pub const fn level(self) -> i32 {
         match self {
             Kind::Sunny | Kind::Clear => 0,
-            Kind::Misty | Kind::Fog | Kind::Clouds => 1,
+            Kind::Misty | Kind::Fog | Kind::Haze | Kind::Clouds => 1,
             Kind::Overcast => 2,
             Kind::DarkOvercast | Kind::Drizzle => 3,
-            Kind::Shower => 4,
-            Kind::Rain => 5,
-            Kind::Thunder => 6,
+            Kind::Shower | Kind::ShowerMixed | Kind::SunShower => 4,
+            Kind::Rain | Kind::HeavyRain => 5,
+            Kind::Thunder | Kind::ThunderLightning => 6,
             Kind::Thunderstorm => 7,
             Kind::TropicalStorm => 8,
             Kind::Hurricane => 9,
@@ -270,6 +327,31 @@ impl Variance {
     }
 }
 
+/// Whether the weather follows the season the save is on, the Florida way (`climate = florida`),
+/// or one set of weathers all year (`climate = off`, as before).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Climate {
+    Florida,
+    Off,
+}
+
+impl Climate {
+    pub fn parse(s: &str) -> Option<Climate> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "florida" | "seasons" | "on" | "1" => Some(Climate::Florida),
+            "off" | "none" | "classic" | "0" => Some(Climate::Off),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Climate::Florida => "florida",
+            Climate::Off => "off",
+        }
+    }
+}
+
 /// `SplitMix64`: small, seedable, good enough for weather.
 #[derive(Clone, Copy, Debug)]
 pub struct Rng(u64);
@@ -354,39 +436,63 @@ impl SpellKind {
     }
 }
 
-/// How likely each weather is in a spell, before the step from the current one.
-fn spell_weight(spell: SpellKind, k: Kind, hour: u32, hurricanes: bool) -> u64 {
+/// How likely each weather is in a spell, before the step from the current one. `profile` is the
+/// season the weather follows (`Classic` with `climate = off`: one set all year).
+fn spell_weight(spell: SpellKind, k: Kind, hour: u32, hurricanes: bool, profile: SeasonProfile) -> u64 {
     use Kind::*;
-    let night = foggy_hour(hour);
-    match spell {
+    if spell == SpellKind::Fair {
+        return 0;
+    }
+    if profile == SeasonProfile::Classic {
+        let night = foggy_hour(hour);
+        return match spell {
+            SpellKind::Fair => 0,
+            SpellKind::Mixed => match k {
+                Sunny | Clear | Haze | HeavyRain | ThunderLightning | SunShower | ShowerMixed => 0,
+                Clouds => 14,
+                Overcast => 16,
+                DarkOvercast => 12,
+                Misty => if night { 8 } else { 2 },
+                Fog => if night { 6 } else { 0 },
+                Drizzle => 10,
+                Shower => 12,
+                Rain => 14,
+                Thunder => 10,
+                Thunderstorm => 11,
+                TropicalStorm => 3,
+                Hurricane => 0,
+            },
+            SpellKind::StormSystem => match k {
+                Sunny | Clear | Misty | Fog | Clouds | Haze | HeavyRain | ThunderLightning | SunShower | ShowerMixed => 0,
+                Overcast => 5,
+                DarkOvercast => 12,
+                Drizzle => 4,
+                Shower => 10,
+                Rain => 22,
+                Thunder => 14,
+                Thunderstorm => 22,
+                TropicalStorm => 14,
+                Hurricane => if hurricanes { 3 } else { 0 },
+            },
+        };
+    }
+    if k.is_fair() {
+        return 0;
+    }
+    let (mixed, storm) = profile.weight(k);
+    let base = match spell {
         SpellKind::Fair => 0,
-        SpellKind::Mixed => match k {
-            Sunny | Clear => 0,
-            Clouds => 14,
-            Overcast => 16,
-            DarkOvercast => 12,
-            Misty => if night { 8 } else { 2 },
-            Fog => if night { 6 } else { 0 },
-            Drizzle => 10,
-            Shower => 12,
-            Rain => 14,
-            Thunder => 10,
-            Thunderstorm => 11,
-            TropicalStorm => 3,
-            Hurricane => 0,
-        },
-        SpellKind::StormSystem => match k {
-            Sunny | Clear | Misty | Fog | Clouds => 0,
-            Overcast => 5,
-            DarkOvercast => 12,
-            Drizzle => 4,
-            Shower => 10,
-            Rain => 22,
-            Thunder => 14,
-            Thunderstorm => 22,
-            TropicalStorm => 14,
-            Hurricane => if hurricanes { 3 } else { 0 },
-        },
+        SpellKind::Mixed => mixed,
+        SpellKind::StormSystem => storm,
+    };
+    if base == 0 || (k == Hurricane && !hurricanes) {
+        return 0;
+    }
+    let pct = profile.hour_percent(k, hour);
+    if pct == 0 {
+        0
+    } else {
+        ((base * pct + 50) / 100).max(1)
     }
 }
 
@@ -403,21 +509,31 @@ fn step_weight(from: Kind, to: Kind) -> u64 {
 
 /// Rain or worse: what counts towards a stormy stretch.
 pub const fn is_stormy_stretch(k: Kind) -> bool {
-    matches!(k, Kind::Rain | Kind::Thunder | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
+    matches!(k, Kind::Rain | Kind::HeavyRain | Kind::Thunder | Kind::ThunderLightning | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane)
 }
 
 /// The next weather in a spell, never the same as `from`, only from `available`.
-pub fn pick_next(spell: SpellKind, from: Kind, hour: u32, hurricanes: bool, available: &[Kind], rng: &mut Rng) -> Option<Kind> {
-    pick_next_calm(spell, from, hour, hurricanes, available, false, rng)
+pub fn pick_next(
+    spell: SpellKind,
+    from: Kind,
+    hour: u32,
+    hurricanes: bool,
+    available: &[Kind],
+    profile: SeasonProfile,
+    rng: &mut Rng,
+) -> Option<Kind> {
+    pick_next_calm(spell, from, hour, hurricanes, available, profile, false, rng)
 }
 
 /// As [`pick_next`]; with `calm`, no rain or storms (a stormy stretch has lasted long enough).
+#[allow(clippy::too_many_arguments)]
 pub fn pick_next_calm(
     spell: SpellKind,
     from: Kind,
     hour: u32,
     hurricanes: bool,
     available: &[Kind],
+    profile: SeasonProfile,
     calm: bool,
     rng: &mut Rng,
 ) -> Option<Kind> {
@@ -425,7 +541,7 @@ pub fn pick_next_calm(
         .iter()
         .copied()
         .filter(|&k| k != from && !(calm && is_stormy_stretch(k)))
-        .map(|k| (k, spell_weight(spell, k, hour, hurricanes) * step_weight(from, k)))
+        .map(|k| (k, spell_weight(spell, k, hour, hurricanes, profile) * step_weight(from, k)))
         .collect();
     rng.pick(&table).or_else(|| {
         // A storm system has nothing calm enough: overcast is.
@@ -435,8 +551,8 @@ pub fn pick_next_calm(
 }
 
 /// A weather from anywhere in a spell's range (no step from a current one): coming in partway.
-pub fn pick_any(spell: SpellKind, hour: u32, hurricanes: bool, available: &[Kind], rng: &mut Rng) -> Option<Kind> {
-    let table: Vec<(Kind, u64)> = available.iter().map(|&k| (k, spell_weight(spell, k, hour, hurricanes))).collect();
+pub fn pick_any(spell: SpellKind, hour: u32, hurricanes: bool, available: &[Kind], profile: SeasonProfile, rng: &mut Rng) -> Option<Kind> {
+    let table: Vec<(Kind, u64)> = available.iter().map(|&k| (k, spell_weight(spell, k, hour, hurricanes, profile))).collect();
     rng.pick(&table)
 }
 
@@ -451,6 +567,8 @@ pub struct Tuning {
     pub spell_min: (u64, u64),
     /// Real ms a change blends over (min, max).
     pub blend_ms: (u64, u64),
+    /// Whether the weather follows the season the save is on (`Climate::Florida`) or not.
+    pub climate: Climate,
 }
 
 impl Tuning {
@@ -461,6 +579,7 @@ impl Tuning {
             fair_share: fair_share.min(100),
             spell_min,
             blend_ms: if fast { (20_000, 30_000) } else { (45_000, 90_000) },
+            climate: Climate::Florida,
         }
     }
 
@@ -476,9 +595,11 @@ impl Tuning {
     }
 
     /// Weather minutes one weather lasts inside an unsettled spell.
-    pub fn weather_minutes(&self, k: Kind, spell: SpellKind, rng: &mut Rng) -> u64 {
+    pub fn weather_minutes(&self, k: Kind, spell: SpellKind, profile: SeasonProfile, rng: &mut Rng) -> u64 {
         let (lo, hi) = self.variance.usual_minutes();
-        let long_pct = match (spell, k.is_stormy() || k == Kind::Rain) {
+        let pct = profile.weather_scale();
+        let (lo, hi) = (lo * pct / 100, hi * pct / 100);
+        let long_pct = match (spell, is_stormy_stretch(k)) {
             (SpellKind::StormSystem, true) => 15,
             (_, true) => 8,
             _ => 5,
@@ -558,6 +679,9 @@ pub struct Look {
     pub blend: f32,
     pub holder: Holder,
     pub hour: u32,
+    /// The season the weather follows: the chapter reached's season (or the game's own season
+    /// before chapter 1). Its profile and seasonal types are used when `climate` is Florida.
+    pub season: Season,
 }
 
 impl Look {
@@ -696,6 +820,29 @@ impl Engine {
         self.snap = true;
     }
 
+    /// The game's season changed (a chapter or a mission put it on another): the weathers on
+    /// offer are the new season's. A weather the new season has no type for (a thunderstorm
+    /// turning to spring) is dropped and its spell with it: the next tick starts fresh in the
+    /// new season. A forced weather stays as set.
+    pub fn season_changed(&mut self, available: Vec<Kind>) {
+        self.available = available;
+        if self.forced.is_some() {
+            return;
+        }
+        let off = |k: &Kind| !self.available.contains(k);
+        let stale = self.current.as_ref().is_some_and(off)
+            || self.held.as_ref().is_some_and(off)
+            || self.blend.as_ref().is_some_and(|b| off(&b.to));
+        if stale {
+            self.spell = None;
+            self.current = None;
+            self.current_end_min = 0;
+            self.held = None;
+            self.blend = None;
+            self.stormy_since = None;
+        }
+    }
+
     /// Where the weather is, to carry on after a restart.
     pub fn saved(&self) -> Saved {
         Saved {
@@ -759,7 +906,7 @@ impl Engine {
     /// seen on its way, so its blends run as before.
     fn watch_blend(&mut self, l: &Look) {
         let Some(b) = self.blend.as_mut() else { return };
-        let to = b.to.hash();
+        let to = kind_hash(b.to, SeasonProfile::of(l.season, self.tuning.climate)).unwrap_or(b.to.hash());
         if l.from == to || l.to == to {
             b.seen = true;
         } else if b.seen {
@@ -767,6 +914,16 @@ impl Engine {
             self.held = None;
             self.blends_broken += 1;
         }
+    }
+
+    /// The season profile of a look at `season` under the engine's climate setting.
+    fn profile_at(&self, season: Season) -> SeasonProfile {
+        SeasonProfile::of(season, self.tuning.climate)
+    }
+
+    /// Weather `k`'s hash in the season: the game's own type of that season.
+    fn hash_of(&self, k: Kind, season: Season) -> u32 {
+        kind_hash(k, self.profile_at(season)).unwrap_or(k.hash())
     }
 
     fn ours(&self) -> bool {
@@ -785,9 +942,10 @@ impl Engine {
     /// share follows how often each comes: up to a 50% share, a fair spell is always followed by
     /// an unsettled one (so sun never outlasts one spell) and an unsettled one by a fair one with
     /// odds `s / (1 - s)`; above 50%, every unsettled spell is followed by a fair one and a fair
-    /// one by another with odds `2 - 1/s`. A storm system is never followed by another.
-    fn draw_spell_kind(&mut self, previous: Option<SpellKind>) -> SpellKind {
-        let s = self.tuning.fair_share as f64 / 100.0;
+    /// one by another with odds `2 - 1/s`. A storm system is never followed by another. The share
+    /// and how often storm systems come are the season's (`profile`).
+    fn draw_spell_kind(&mut self, previous: Option<SpellKind>, profile: SeasonProfile) -> SpellKind {
+        let s = profile.fair_share(self.tuning.fair_share) as f64 / 100.0;
         let fair_odds = match previous {
             Some(SpellKind::Fair) if s <= 0.5 => 0.0,
             Some(SpellKind::Fair) => (2.0 - 1.0 / s).clamp(0.0, 1.0),
@@ -798,7 +956,7 @@ impl Engine {
         if s >= 1.0 || (self.rng.below(1_000_000) as f64) < fair_odds * 1_000_000.0 {
             return SpellKind::Fair;
         }
-        if previous != Some(SpellKind::StormSystem) && self.rng.chance(self.tuning.variance.storm_system_percent()) {
+        if previous != Some(SpellKind::StormSystem) && self.rng.chance(profile.storm_system_percent(self.tuning.variance)) {
             SpellKind::StormSystem
         } else {
             SpellKind::Mixed
@@ -808,6 +966,7 @@ impl Engine {
     /// Starts a spell of `kind` now. With `snap` (coming in), somewhere in its course: its first
     /// weather from anywhere in its range, there at once.
     fn begin_spell(&mut self, kind: SpellKind, l: &Look, snap: bool) -> Act {
+        let profile = self.profile_at(l.season);
         let len = self.tuning.spell_minutes(&mut self.rng) as i64;
         let into = if snap { self.rng.below(len as u64 * 2 / 3) as i64 } else { 0 };
         self.spell = Some(Spell { kind, start_min: l.clock_min - into, end_min: l.clock_min - into + len });
@@ -819,26 +978,27 @@ impl Engine {
             return Act::Fair { release };
         }
         if snap {
-            if let Some(k) = pick_any(kind, l.hour, self.tuning.hurricanes, &self.available, &mut self.rng) {
+            if let Some(k) = pick_any(kind, l.hour, self.tuning.hurricanes, &self.available, profile, &mut self.rng) {
                 return self.change_to(k, l, true);
             }
         }
         let calm = self.too_stormy(l);
-        // Coming out of fair weather, clouds usually build first; now and then a squall.
+        // Coming out of fair weather, clouds usually build first; now and then a squall. Which
+        // light weathers build is the season's: clouds and overcast where it has them, mist and
+        // haze when the season and the hour bring them.
         let from = self.held.or(self.current).or_else(|| Kind::from_hash(l.shown())).unwrap_or(Kind::Sunny);
         let first = if from.is_fair() && !self.rng.chance(30) {
-            let night = foggy_hour(l.hour);
-            let build: Vec<(Kind, u64)> =
-                [(Kind::Clouds, 5), (Kind::Overcast, 4), (Kind::DarkOvercast, 2), (Kind::Misty, if night { 2 } else { 0 })]
-                    .into_iter()
-                    .filter(|(k, _)| self.available.contains(k) && spell_weight(kind, *k, l.hour, true) > 0)
-                    .collect();
+            let build: Vec<(Kind, u64)> = [Kind::Clouds, Kind::Overcast, Kind::DarkOvercast, Kind::Misty, Kind::Haze]
+                .into_iter()
+                .map(|k| (k, spell_weight(SpellKind::Mixed, k, l.hour, true, profile)))
+                .filter(|(k, w)| self.available.contains(k) && *w > 0)
+                .collect();
             self.rng.pick(&build)
         } else {
             None
         };
         let first =
-            first.or_else(|| pick_next_calm(kind, from, l.hour, self.tuning.hurricanes, &self.available, calm, &mut self.rng));
+            first.or_else(|| pick_next_calm(kind, from, l.hour, self.tuning.hurricanes, &self.available, profile, calm, &mut self.rng));
         match first {
             Some(k) => self.change_to(k, l, false),
             None => Act::Nothing,
@@ -848,8 +1008,9 @@ impl Engine {
     /// Blends to `k` (in an unsettled spell; with `snap`, holds it at once) and times how long it
     /// lasts.
     fn change_to(&mut self, k: Kind, l: &Look, snap: bool) -> Act {
+        let profile = self.profile_at(l.season);
         let spell = self.spell.map_or(SpellKind::Mixed, |s| s.kind);
-        let mins = self.tuning.weather_minutes(k, spell, &mut self.rng) as i64;
+        let mins = self.tuning.weather_minutes(k, spell, profile, &mut self.rng) as i64;
         let mut end = l.clock_min + mins;
         if let Some(s) = self.spell.as_mut() {
             // No scrap of a weather at the end of a spell: one ending within the last hour runs to
@@ -876,7 +1037,7 @@ impl Engine {
             self.changes += 1;
             return Act::Hold(k);
         }
-        let from = self.held.map(Kind::hash).unwrap_or_else(|| l.shown());
+        let from = self.held.map(|h| self.hash_of(h, l.season)).unwrap_or_else(|| l.shown());
         let (lo, hi) = self.tuning.blend_ms;
         let len = self.rng.between(lo, hi).max(1);
         self.blend = Some(Blend { from, to: k, start_ms: l.now_ms, len_ms: len, seen: false });
@@ -902,11 +1063,12 @@ impl Engine {
             return Act::Nothing;
         }
         self.settle_until = None;
+        let profile = self.profile_at(l.season);
         match self.spell {
             Some(s) if s.kind != SpellKind::Fair => {
                 let from = self.current.unwrap_or(Kind::Clouds);
                 let calm = self.too_stormy(l);
-                match pick_next_calm(s.kind, from, l.hour, self.tuning.hurricanes, &self.available, calm, &mut self.rng) {
+                match pick_next_calm(s.kind, from, l.hour, self.tuning.hurricanes, &self.available, profile, calm, &mut self.rng) {
                     Some(k) => self.change_to(k, l, false),
                     None => Act::Nothing,
                 }
@@ -932,9 +1094,10 @@ impl Engine {
         if !self.on || l.busy || l.quiet {
             return Act::Nothing;
         }
+        let profile = self.profile_at(l.season);
         let kind = match self.spell.map(|s| s.kind) {
             Some(SpellKind::Fair) => {
-                if self.rng.chance(self.tuning.variance.storm_system_percent()) { SpellKind::StormSystem } else { SpellKind::Mixed }
+                if self.rng.chance(profile.storm_system_percent(self.tuning.variance)) { SpellKind::StormSystem } else { SpellKind::Mixed }
             }
             _ => SpellKind::Fair,
         };
@@ -1017,7 +1180,8 @@ impl Engine {
         let spell = match self.spell {
             Some(s) if l.clock_min < s.end_min => s,
             prev => {
-                let kind = self.draw_spell_kind(prev.map(|s| s.kind));
+                let profile = self.profile_at(l.season);
+                let kind = self.draw_spell_kind(prev.map(|s| s.kind), profile);
                 return self.begin_spell(kind, l, snap);
             }
         };
@@ -1045,7 +1209,21 @@ impl Engine {
         if self.held.is_none() {
             let k = self.current.unwrap_or(Kind::Clouds);
             let end = self.current_end_min;
-            let act = self.change_to(k, l, snap);
+            if snap {
+                // Coming in on a weather already decided (a restart, a load): hold it as it is,
+                // with the time it has left, and draw nothing for what it is not.
+                self.blend = None;
+                self.held = Some(k);
+                self.changes += 1;
+                if is_stormy_stretch(k) {
+                    self.stormy_since.get_or_insert(l.clock_min);
+                } else {
+                    self.stormy_since = None;
+                }
+                self.current_end_min = end.max(l.clock_min + 1);
+                return Act::Hold(k);
+            }
+            let act = self.change_to(k, l, false);
             self.current_end_min = end.max(l.clock_min + 1);
             return act;
         }
@@ -1054,7 +1232,8 @@ impl Engine {
         if l.clock_min >= self.current_end_min {
             let from = self.current.unwrap_or(Kind::Clouds);
             let calm = self.too_stormy(l);
-            if let Some(k) = pick_next_calm(spell.kind, from, l.hour, self.tuning.hurricanes, &self.available, calm, &mut self.rng) {
+            let profile = self.profile_at(l.season);
+            if let Some(k) = pick_next_calm(spell.kind, from, l.hour, self.tuning.hurricanes, &self.available, profile, calm, &mut self.rng) {
                 return self.change_to(k, l, false);
             }
         }
@@ -1126,6 +1305,369 @@ pub fn season_name(season: u32, cycle: u32) -> &'static str {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Seasons: the Florida year
+// ------------------------------------------------------------------------------------------------
+
+/// How the weather runs through the year: one set all year (`Classic`, `climate = off`) or one
+/// per season the save is on (`Winter` to `Autumn`, the Florida year, `climate = florida`).
+///
+/// The game ships a weather type for each season (its `am_*_sp`, `am_*_su` and `am_*_au` names;
+/// the plain `am_*` types are winter's), and they already tell the Florida year: spring has no
+/// thunder type at all, summer has thunderstorms and tropical storms but no hurricane and no
+/// fog, autumn has hurricanes, thunderstorms and fog. The profiles take it from there: how fair
+/// the season is, how often storm systems come, what each weather weighs through the day, and
+/// how long it lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SeasonProfile {
+    /// `climate = off`: the weather does not change with the season.
+    Classic,
+    /// Winter (chapter 1): the dry season. Mostly fair; unsettled spells are cold-front weather
+    /// (clouds, overcast, drizzle, rain, heavy rain, showers), fog and mist in the morning, and
+    /// the rare thunder and the rare off-season tropical storm.
+    Winter,
+    /// Early spring (chapter 2): the dry season ending. Bright and breezy: clouds, showers, sun
+    /// showers, rain; fog and mist at dawn. The game has no spring thunder type, so none here.
+    SpringEarly,
+    /// Late spring (chapter 3): the wet season arriving. The same spring weather, wetter, with
+    /// more showers in the afternoon and heavy rain in storm systems.
+    SpringLate,
+    /// Summer (chapter 4): the wet season. Heat haze, sun showers, heavy rain, thunderstorms that
+    /// build through the afternoon (13:00 to 19:00), tropical storms; no fog, no hurricane (the
+    /// game has neither in summer).
+    Summer,
+    /// Autumn (chapter 5): the hurricane season. The full autumn set: thunderstorms, tropical
+    /// storms and hurricanes in storm systems, fog and mist back in the small hours.
+    Autumn,
+}
+
+impl SeasonProfile {
+    /// The profiles of the Florida year, in order.
+    pub const FLORIDA: [SeasonProfile; 5] =
+        [SeasonProfile::Winter, SeasonProfile::SpringEarly, SeasonProfile::SpringLate, SeasonProfile::Summer, SeasonProfile::Autumn];
+
+    /// The profile of the season `season` under `climate`.
+    pub fn of(season: Season, climate: Climate) -> SeasonProfile {
+        if climate == Climate::Off {
+            return SeasonProfile::Classic;
+        }
+        match season.season {
+            WINTER => SeasonProfile::Winter,
+            // The two spring cycles are chapter 2's (early spring) and chapter 3's (late spring).
+            SPRING => if season.cycle == SEASONS[2].cycle { SeasonProfile::SpringLate } else { SeasonProfile::SpringEarly },
+            SUMMER => SeasonProfile::Summer,
+            AUTUMN => SeasonProfile::Autumn,
+            _ => SeasonProfile::Winter,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            SeasonProfile::Classic => "all year (climate off)",
+            SeasonProfile::Winter => "winter (chapter 1)",
+            SeasonProfile::SpringEarly => "early spring (chapter 2)",
+            SeasonProfile::SpringLate => "late spring (chapter 3)",
+            SeasonProfile::Summer => "summer (chapter 4)",
+            SeasonProfile::Autumn => "autumn (chapter 5)",
+        }
+    }
+
+    /// Percent of the time in fair spells: the `fair_share` setting, leaned by the season. The
+    /// drier the season, the more fair time it keeps: winter +28 points, early spring +22, late
+    /// spring +12, summer +5, autumn as set. 0 and 100 stay as they are, and the dry seasons
+    /// stop at 95 (unsettled spells always keep a place).
+    pub const fn fair_share(self, set: u64) -> u64 {
+        if set == 0 || set >= 100 {
+            return if set == 0 { 0 } else { 100 };
+        }
+        let bonus = match self {
+            SeasonProfile::Classic => 0,
+            SeasonProfile::Winter => 28,
+            SeasonProfile::SpringEarly => 22,
+            SeasonProfile::SpringLate => 12,
+            SeasonProfile::Summer => 5,
+            SeasonProfile::Autumn => 0,
+        };
+        let share = set + bonus;
+        if set <= 95 && share > 95 { 95 } else if share > 100 { 100 } else { share }
+    }
+
+    /// Percent of unsettled spells that are storm systems, from the `variance` setting: the dry
+    /// seasons have fewer (winter 35% of it, early spring 45%, late spring 60%), summer 90%,
+    /// autumn the most (130%, up to 60%).
+    pub const fn storm_system_percent(self, variance: Variance) -> u64 {
+        let base = variance.storm_system_percent();
+        match self {
+            SeasonProfile::Classic => base,
+            SeasonProfile::Winter => base * 35 / 100,
+            SeasonProfile::SpringEarly => base * 45 / 100,
+            SeasonProfile::SpringLate => base * 60 / 100,
+            SeasonProfile::Summer => base * 90 / 100,
+            SeasonProfile::Autumn => {
+                let pct = base * 130 / 100;
+                if pct > 60 { 60 } else { pct }
+            }
+        }
+    }
+
+    /// Percent of the variance's usual length one weather lasts: winter's fronts linger (115%),
+    /// summer's showers and thunderstorms pass quicker (90%).
+    pub const fn weather_scale(self) -> u64 {
+        match self {
+            SeasonProfile::Winter => 115,
+            SeasonProfile::Summer => 90,
+            _ => 100,
+        }
+    }
+
+    /// (weight in unsettled spells, weight in storm systems) before the hour of day and the step
+    /// from the current weather. `Classic` has its own table (see `spell_weight`).
+    fn weight(self, k: Kind) -> (u64, u64) {
+        use Kind::*;
+        match self {
+            SeasonProfile::Classic => (0, 0),
+            SeasonProfile::Winter => match k {
+                Clouds => (16, 0),
+                Overcast => (16, 10),
+                DarkOvercast => (6, 8),
+                Misty => (5, 0),
+                Fog => (3, 0),
+                Haze => (3, 0),
+                Drizzle => (12, 12),
+                Shower => (12, 10),
+                Rain => (15, 30),
+                HeavyRain => (5, 22),
+                Thunder => (2, 3),
+                Thunderstorm => (1, 2),
+                TropicalStorm => (0, 1),
+                Hurricane => (0, 1),
+                _ => (0, 0),
+            },
+            SeasonProfile::SpringEarly => match k {
+                Clouds => (18, 0),
+                Misty => (5, 0),
+                Fog => (3, 0),
+                Drizzle => (12, 14),
+                Shower => (15, 24),
+                ShowerMixed => (10, 18),
+                SunShower => (6, 0),
+                Rain => (16, 28),
+                HeavyRain => (5, 16),
+                _ => (0, 0),
+            },
+            SeasonProfile::SpringLate => match k {
+                Clouds => (15, 0),
+                Misty => (5, 0),
+                Fog => (2, 0),
+                Drizzle => (10, 10),
+                Shower => (15, 20),
+                ShowerMixed => (11, 18),
+                SunShower => (7, 0),
+                Rain => (17, 26),
+                HeavyRain => (9, 26),
+                _ => (0, 0),
+            },
+            SeasonProfile::Summer => match k {
+                Clouds => (10, 0),
+                Overcast => (8, 4),
+                Haze => (5, 0),
+                Drizzle => (4, 0),
+                Shower => (10, 0),
+                ShowerMixed => (6, 0),
+                SunShower => (8, 0),
+                Rain => (10, 10),
+                HeavyRain => (8, 16),
+                Thunder => (6, 6),
+                ThunderLightning => (5, 6),
+                Thunderstorm => (12, 24),
+                TropicalStorm => (2, 16),
+                _ => (0, 0),
+            },
+            SeasonProfile::Autumn => match k {
+                Clouds => (10, 0),
+                Overcast => (14, 6),
+                Misty => (4, 0),
+                Fog => (2, 0),
+                Haze => (3, 0),
+                Drizzle => (8, 2),
+                Shower => (10, 6),
+                ShowerMixed => (6, 0),
+                SunShower => (5, 0),
+                Rain => (13, 12),
+                HeavyRain => (8, 12),
+                Thunder => (5, 5),
+                ThunderLightning => (4, 4),
+                Thunderstorm => (10, 20),
+                TropicalStorm => (3, 22),
+                Hurricane => (0, 6),
+                _ => (0, 0),
+            },
+        }
+    }
+
+    /// Percent the hour of the day scales a weather's weight by (100: as it is). The seasons
+    /// shape their days like Florida's: fog and mist at dawn, fronts in the night and morning in
+    /// winter, showers and sun showers in the afternoon in spring, thunderstorms in the afternoon
+    /// in summer (13:00 to 19:00), thunderstorms in the afternoon and evening in autumn.
+    fn hour_percent(self, k: Kind, hour: u32) -> u64 {
+        use Kind::*;
+        let dawn = (4..=9).contains(&hour);
+        let late = hour >= 22;
+        match self {
+            SeasonProfile::Classic => 100,
+            SeasonProfile::Winter => match k {
+                Misty => if late || hour <= 9 { 150 } else { 30 },
+                Fog => if dawn { 200 } else if late || hour <= 3 { 100 } else { 0 },
+                Overcast | DarkOvercast | Drizzle | Rain | HeavyRain => {
+                    if hour <= 10 { 130 } else if (13..=17).contains(&hour) { 80 } else { 100 }
+                }
+                Shower => if hour <= 10 { 120 } else if (14..=17).contains(&hour) { 90 } else { 100 },
+                Thunder | Thunderstorm => if (13..=18).contains(&hour) { 130 } else { 70 },
+                Haze => if (11..=16).contains(&hour) { 120 } else { 70 },
+                _ => 100,
+            },
+            SeasonProfile::SpringEarly => match k {
+                Misty => if late || hour <= 8 { 150 } else { 30 },
+                Fog => if (4..=8).contains(&hour) { 200 } else if late || hour <= 3 { 80 } else { 0 },
+                Shower | ShowerMixed | SunShower => if (12..=18).contains(&hour) { 130 } else { 90 },
+                Rain | HeavyRain => if hour <= 9 { 120 } else if (12..=17).contains(&hour) { 90 } else { 100 },
+                Drizzle if hour <= 9 => 130,
+                Drizzle => 100,
+                _ => 100,
+            },
+            SeasonProfile::SpringLate => match k {
+                Misty => if late || hour <= 8 { 150 } else { 30 },
+                Fog => if (4..=8).contains(&hour) { 200 } else if late || hour <= 3 { 80 } else { 0 },
+                Shower | ShowerMixed => {
+                    if (12..=19).contains(&hour) { 150 } else if (6..=11).contains(&hour) { 80 } else { 100 }
+                }
+                SunShower => {
+                    if (12..=19).contains(&hour) { 160 } else if (6..=11).contains(&hour) { 70 } else { 90 }
+                }
+                Rain | HeavyRain => if hour <= 9 { 120 } else if (12..=18).contains(&hour) { 110 } else { 100 },
+                Drizzle => if hour <= 9 { 120 } else { 90 },
+                _ => 100,
+            },
+            SeasonProfile::Summer => match k {
+                Thunder | ThunderLightning | Thunderstorm => match hour {
+                    13..=19 => 350,
+                    12 | 20..=22 => 150,
+                    6..=11 => 20,
+                    _ => 35,
+                },
+                Shower | ShowerMixed | Rain | HeavyRain | Drizzle => match hour {
+                    13..=19 => 180,
+                    20..=22 => 110,
+                    6..=11 => 50,
+                    _ => 70,
+                },
+                SunShower => match hour {
+                    13..=18 => 170,
+                    19..=21 => 120,
+                    7..=12 => 70,
+                    _ => 40,
+                },
+                Haze => match hour {
+                    11..=17 => 180,
+                    7..=10 => 80,
+                    _ => 30,
+                },
+                Clouds => if (6..=11).contains(&hour) { 120 } else { 100 },
+                Overcast => if (6..=11).contains(&hour) { 80 } else if (13..=19).contains(&hour) { 110 } else { 100 },
+                _ => 100,
+            },
+            SeasonProfile::Autumn => match k {
+                Misty => if late || hour <= 9 { 150 } else { 30 },
+                Fog => if dawn { 200 } else if late || hour <= 3 { 100 } else { 0 },
+                Thunder | ThunderLightning | Thunderstorm => {
+                    if (14..=20).contains(&hour) { 170 } else if (6..=11).contains(&hour) { 60 } else { 100 }
+                }
+                Rain | HeavyRain | Shower | ShowerMixed => if hour <= 10 || (14..=19).contains(&hour) { 110 } else { 100 },
+                SunShower => if (12..=18).contains(&hour) { 150 } else { 80 },
+                Haze => if (11..=16).contains(&hour) { 150 } else { 70 },
+                Drizzle => if hour <= 9 { 120 } else { 90 },
+                _ => 100,
+            },
+        }
+    }
+}
+
+/// The game's hash for `kind` in `profile`'s season: the game's own type for it (`am_rain_su` and
+/// the like; the plain types in winter). `None` when the season has no such type (the game's
+/// spring has no thunder, its summer no fog or hurricane, its winter no sun shower), and for the
+/// kinds the classic weather doesn't use.
+pub fn kind_hash(kind: Kind, profile: SeasonProfile) -> Option<u32> {
+    use Kind::*;
+    let h = |name: &str| Some(joaat(name));
+    match profile {
+        SeasonProfile::Classic => match kind {
+            Haze | HeavyRain | ThunderLightning | SunShower | ShowerMixed => None,
+            _ => Some(kind.hash()),
+        },
+        SeasonProfile::Winter => match kind {
+            Sunny | Clear | Misty | Fog | Clouds | Overcast | DarkOvercast | Drizzle | Shower | Rain | Thunder | Thunderstorm
+            | TropicalStorm | Hurricane => Some(kind.hash()),
+            Haze => h("am_haze"),
+            HeavyRain => h("am_heavyrain"),
+            ThunderLightning => h("am_thunder_lightning"),
+            ShowerMixed | SunShower => None,
+        },
+        SeasonProfile::SpringEarly | SeasonProfile::SpringLate => match kind {
+            Sunny => h("am_sunny_sp"),
+            Clear => h("am_clear_sp"),
+            Misty => h("am_misty_sp"),
+            Fog => h("am_fog_sp"),
+            Clouds => h("am_clouds_sp"),
+            Drizzle => h("am_drizzle_sp"),
+            Shower => h("am_shower_sp"),
+            ShowerMixed => h("am_shower_mixed_sp"),
+            SunShower => h("am_shower_clear_sp"),
+            Rain => h("am_rain_sp"),
+            HeavyRain => h("am_heavyrain_sp"),
+            _ => None,
+        },
+        SeasonProfile::Summer => match kind {
+            Sunny => h("am_sunny_su"),
+            Clear => h("am_clear_su"),
+            Clouds => h("am_clouds_su"),
+            Overcast => h("am_overcast_su"),
+            Haze => h("am_haze_su"),
+            Drizzle => h("am_drizzle_su"),
+            Shower => h("am_shower_su"),
+            ShowerMixed => h("am_shower_mixed_su"),
+            SunShower => h("am_shower_clear_su"),
+            Rain => h("am_rain_su"),
+            HeavyRain => h("am_heavyrain_su"),
+            Thunder => h("am_thunder_su"),
+            ThunderLightning => h("am_thunder_lightning_su"),
+            Thunderstorm => h("am_thunder_storm_su"),
+            TropicalStorm => h("am_tropical_storm_su"),
+            _ => None,
+        },
+        SeasonProfile::Autumn => match kind {
+            Sunny => h("am_sunny_au"),
+            Clear => h("am_clear_au"),
+            Misty => h("am_misty_au"),
+            Fog => h("am_fog_au"),
+            Clouds => h("am_clouds_au"),
+            Overcast => h("am_overcast_au"),
+            Haze => h("am_haze_au"),
+            Drizzle => h("am_drizzle_au"),
+            Shower => h("am_shower_au"),
+            ShowerMixed => h("am_shower_mixed_au"),
+            SunShower => h("am_shower_clear_au"),
+            Rain => h("am_rain_au"),
+            HeavyRain => h("am_heavyrain_au"),
+            Thunder => h("am_thunder_au"),
+            ThunderLightning => h("am_thunder_lightning_au"),
+            Thunderstorm => h("am_thunder_storm_au"),
+            TropicalStorm => h("am_tropical_storm_au"),
+            Hurricane => h("am_hurricane_au"),
+            _ => None,
+        },
+    }
+}
+
 /// In-game minutes from the game's date and clock (31-day months: enough to count forward).
 pub fn clock_minutes(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
     ((year as i64 * 12 + month as i64) * 31 + day as i64) * 1440 + hour as i64 * 60 + minute as i64
@@ -1141,7 +1683,18 @@ mod tests {
     }
 
     fn look(now: u64, min: i64, busy: bool, holder: Holder) -> Look {
-        Look { now_ms: now, clock_min: min, busy, quiet: false, from: hash::SUNNY, to: hash::SUNNY, blend: 0.0, holder, hour: 12 }
+        Look {
+            now_ms: now,
+            clock_min: min,
+            busy,
+            quiet: false,
+            from: hash::SUNNY,
+            to: hash::SUNNY,
+            blend: 0.0,
+            holder,
+            hour: 12,
+            season: CHAPTER_ONE,
+        }
     }
 
     #[test]
@@ -1165,6 +1718,12 @@ mod tests {
         assert_eq!(joaat("thunderstorm"), hash::THUNDERSTORM);
         assert_eq!(joaat("hurricane"), hash::HURRICANE);
         assert_eq!(joaat("rain"), hash::RAIN);
+        // The finer kinds: the game's own `am_` types (their hashes as its type table lists them).
+        assert_eq!(joaat("am_heavyrain"), hash::HEAVY_RAIN);
+        assert_eq!(joaat("am_haze"), hash::HAZE);
+        assert_eq!(joaat("am_thunder_lightning"), hash::THUNDER_LIGHTNING);
+        assert_eq!(joaat("am_shower_clear_su"), hash::SUN_SHOWER);
+        assert_eq!(joaat("am_shower_mixed_su"), hash::SHOWER_MIXED);
     }
 
     #[test]
@@ -1182,13 +1741,43 @@ mod tests {
             assert_eq!(Kind::parse(k.name()), Some(k));
         }
         assert_eq!(Kind::parse("dark_overcast"), Some(Kind::DarkOvercast));
+        assert_eq!(Kind::parse("heavy_rain"), Some(Kind::HeavyRain));
+        assert_eq!(Kind::parse("Thunder and lightning"), Some(Kind::ThunderLightning));
+        // A seasonal type the game reports is still a weather the mod knows.
+        assert_eq!(Kind::from_hash(joaat("am_rain_su")), Some(Kind::Rain));
+        assert_eq!(Kind::from_hash(joaat("am_hurricane_au")), Some(Kind::Hurricane));
+        assert_eq!(Kind::from_hash(joaat("am_thunder_lightning_au")), Some(Kind::ThunderLightning));
+        assert_eq!(Kind::from_hash(joaat("am_shower_clear_sp")), Some(Kind::SunShower));
+    }
+
+    /// The game's season for a profile's tests.
+    fn season_of(p: SeasonProfile) -> Season {
+        match p {
+            SeasonProfile::Summer => SEASONS[3],
+            SeasonProfile::Autumn => SEASONS[4],
+            SeasonProfile::Winter | SeasonProfile::Classic => CHAPTER_ONE,
+            SeasonProfile::SpringEarly => SEASONS[1],
+            SeasonProfile::SpringLate => SEASONS[2],
+        }
     }
 
     /// Runs the engine over `days` in-game days, a tick every 5 in-game minutes (blends finish at
-    /// once). Returns the minutes per spell kind, and each weather shown in turn with its minutes
-    /// (`None` = a fair spell).
-    fn simulate(v: Variance, seed: u64, days: i64) -> (HashMap<SpellKind, i64>, Vec<(Option<Kind>, i64)>) {
-        let mut e = Engine::new(tuning(v), seed, Kind::ALL.to_vec());
+    /// once), in `profile`'s season under `climate`, with `share` for `fair_share`. Returns the
+    /// minutes per spell kind, and each weather shown in turn with its minutes (`None` = a fair
+    /// spell).
+    fn simulate_in(
+        profile: SeasonProfile,
+        climate: Climate,
+        v: Variance,
+        share: u64,
+        seed: u64,
+        days: i64,
+    ) -> (HashMap<SpellKind, i64>, Vec<(Option<Kind>, i64)>) {
+        let mut t = tuning(v);
+        t.fair_share = share;
+        t.climate = climate;
+        let mut e = Engine::new(t, seed, Kind::ALL.to_vec());
+        let season = season_of(profile);
         let mut by_spell = HashMap::new();
         let mut runs: Vec<(Option<Kind>, i64)> = Vec::new();
         let (mut now, mut min) = (0u64, 1_000_000i64);
@@ -1197,6 +1786,7 @@ mod tests {
             let holder = if e.held.is_some() { Holder::Us } else { Holder::Nobody };
             let mut l = look(now, min, false, holder);
             l.hour = ((min / 60) % 24) as u32;
+            l.season = season;
             let _ = e.tick(&l);
             if e.blend.is_some() {
                 now += 200_000;
@@ -1217,14 +1807,71 @@ mod tests {
         (by_spell, runs)
     }
 
+    /// The winter default settings, as most playthroughs see them.
+    fn simulate(v: Variance, seed: u64, days: i64) -> (HashMap<SpellKind, i64>, Vec<(Option<Kind>, i64)>) {
+        simulate_in(SeasonProfile::Winter, Climate::Florida, v, 40, seed, days)
+    }
+
+    fn fair_percent(by: &HashMap<SpellKind, i64>) -> f64 {
+        let total: i64 = by.values().sum();
+        *by.get(&SpellKind::Fair).unwrap_or(&0) as f64 * 100.0 / total as f64
+    }
+
     #[test]
-    fn about_forty_percent_fair() {
-        for seed in [1, 2, 3] {
-            let (by, _) = simulate(Variance::High, seed, 2000);
-            let total: i64 = by.values().sum();
-            let fair = *by.get(&SpellKind::Fair).unwrap_or(&0) as f64 / total as f64;
-            assert!((0.34..=0.46).contains(&fair), "seed {seed}: fair share {fair}");
+    fn each_season_keeps_its_share_of_fair_weather() {
+        for profile in SeasonProfile::FLORIDA {
+            let want = profile.fair_share(40) as f64;
+            for seed in [1, 2] {
+                let (by, _) = simulate_in(profile, Climate::Florida, Variance::High, 40, seed, 2000);
+                let fair = fair_percent(&by);
+                assert!((fair - want).abs() <= 6.0, "{} seed {seed}: fair share {fair:.1}% (wanted {want}%)", profile.name());
+            }
         }
+        // Winter, the dry season, keeps the most fair weather; autumn the least.
+        assert!(SeasonProfile::Winter.fair_share(40) > SeasonProfile::SpringEarly.fair_share(40));
+        assert!(SeasonProfile::SpringEarly.fair_share(40) > SeasonProfile::SpringLate.fair_share(40));
+        assert!(SeasonProfile::SpringLate.fair_share(40) > SeasonProfile::Summer.fair_share(40));
+        assert!(SeasonProfile::Summer.fair_share(40) > SeasonProfile::Autumn.fair_share(40));
+        // 0 and 100 stay as they are.
+        assert_eq!(SeasonProfile::Winter.fair_share(0), 0);
+        assert_eq!(SeasonProfile::Winter.fair_share(100), 100);
+        assert_eq!(SeasonProfile::Winter.fair_share(80), 95);
+    }
+
+    #[test]
+    fn climate_off_keeps_one_weather_all_year() {
+        // As before: 40% fair in any season, the same weights, the same hashes.
+        for seed in [1, 2, 3] {
+            let (by, _) = simulate_in(SeasonProfile::Summer, Climate::Off, Variance::High, 40, seed, 2000);
+            let fair = fair_percent(&by);
+            assert!((fair - 40.0).abs() <= 6.0, "seed {seed}: fair share {fair:.1}%");
+        }
+        let p = SeasonProfile::Classic;
+        assert_eq!(p.fair_share(40), 40);
+        assert_eq!(p.storm_system_percent(Variance::High), 35);
+        assert_eq!(kind_hash(Kind::Rain, p), Some(hash::RAIN));
+        assert_eq!(kind_hash(Kind::Hurricane, p), Some(hash::HURRICANE));
+        assert_eq!(kind_hash(Kind::SunShower, p), None);
+        // The old weights, to the number.
+        let w = |spell, k| spell_weight(spell, k, 12, true, SeasonProfile::Classic);
+        assert_eq!(w(SpellKind::Mixed, Kind::Clouds), 14);
+        assert_eq!(w(SpellKind::Mixed, Kind::Overcast), 16);
+        assert_eq!(w(SpellKind::Mixed, Kind::DarkOvercast), 12);
+        assert_eq!(w(SpellKind::Mixed, Kind::Drizzle), 10);
+        assert_eq!(w(SpellKind::Mixed, Kind::Shower), 12);
+        assert_eq!(w(SpellKind::Mixed, Kind::Rain), 14);
+        assert_eq!(w(SpellKind::Mixed, Kind::Thunder), 10);
+        assert_eq!(w(SpellKind::Mixed, Kind::Thunderstorm), 11);
+        assert_eq!(w(SpellKind::Mixed, Kind::TropicalStorm), 3);
+        assert_eq!(w(SpellKind::Mixed, Kind::Hurricane), 0);
+        assert_eq!(w(SpellKind::Mixed, Kind::HeavyRain), 0);
+        assert_eq!(w(SpellKind::StormSystem, Kind::Rain), 22);
+        assert_eq!(w(SpellKind::StormSystem, Kind::Thunderstorm), 22);
+        assert_eq!(w(SpellKind::StormSystem, Kind::Hurricane), 3);
+        // Fog belongs to the night, as it did.
+        assert_eq!(spell_weight(SpellKind::Mixed, Kind::Fog, 13, true, SeasonProfile::Classic), 0);
+        assert_eq!(spell_weight(SpellKind::Mixed, Kind::Fog, 23, true, SeasonProfile::Classic), 6);
+        assert_eq!(spell_weight(SpellKind::Mixed, Kind::Misty, 13, true, SeasonProfile::Classic), 2);
     }
 
     #[test]
@@ -1258,8 +1905,16 @@ mod tests {
         let ups = seq.windows(2).filter(|w| w[1].level() > w[0].level()).count();
         let downs = seq.windows(2).filter(|w| w[1].level() < w[0].level()).count();
         assert!(ups > 50 && downs > 50, "{ups} up, {downs} down");
-        for k in Kind::ALL.iter().filter(|k| !k.is_fair()) {
-            assert!(seq.contains(k), "{k:?} never");
+        // Every weather a season has a type for, and keeps in its books, comes up in it.
+        for profile in SeasonProfile::FLORIDA {
+            let (_, runs) = simulate_in(profile, Climate::Florida, Variance::High, 40, 15, 2500);
+            let seq: Vec<Kind> = runs.iter().filter_map(|(k, _)| *k).collect();
+            for k in Kind::ALL.iter().filter(|k| !k.is_fair() && kind_hash(**k, profile).is_some()) {
+                let (mixed, storm) = profile.weight(*k);
+                if mixed.max(storm) >= 5 {
+                    assert!(seq.contains(k), "{}: {k:?} never", profile.name());
+                }
+            }
         }
     }
 
@@ -1281,14 +1936,16 @@ mod tests {
     #[test]
     fn storms_and_sun_can_last_a_long_time() {
         let (_, runs) = simulate(Variance::High, 6, 3000);
-        let storms = stretches(&runs, |k| k.is_some_and(|k| k.is_stormy() || k == Kind::Rain));
+        let storms = stretches(&runs, |k| k.is_some_and(is_stormy_stretch));
         let longest_storm = *storms.iter().max().unwrap();
         assert!(longest_storm >= 24 * 60, "the longest storm stretch is only {} h", longest_storm / 60);
         assert!(longest_storm <= MAX_STORMY_MIN, "a storm stretch of {} h", longest_storm / 60);
         let fair = stretches(&runs, |k| k.is_none());
         let longest_fair = *fair.iter().max().unwrap();
         assert!(longest_fair >= 24 * 60, "the longest fair stretch is only {} h", longest_fair / 60);
-        assert!(longest_fair <= 48 * 60 + MIN_TAIL_MIN, "a fair stretch of {} h", longest_fair / 60);
+        // Winter keeps the most fair weather, and above a 50% share one fair spell may follow
+        // another (a dry spell); even so, not for ever.
+        assert!(longest_fair <= 12 * 24 * 60, "a fair stretch of {} h", longest_fair / 60);
         // A single weather never outlasts two days.
         for (k, m) in &runs {
             if k.is_some() {
@@ -1310,27 +1967,36 @@ mod tests {
 
     #[test]
     fn the_share_holds_for_other_settings() {
-        for share in [0u64, 20, 40, 60, 80] {
-            let mut e = Engine::new(Tuning::new(Variance::High, true, share, (240, 2880), false), share + 1, Kind::ALL.to_vec());
-            let (mut fair, mut total) = (0i64, 0i64);
-            let (mut now, mut min) = (0u64, 0i64);
-            while min < 2000 * 1440 {
-                let holder = if e.held.is_some() { Holder::Us } else { Holder::Nobody };
-                let l = look(now, min, false, holder);
-                e.tick(&l);
-                if e.blend.is_some() {
-                    now += 200_000;
-                    e.tick(&look(now, min, false, holder));
+        for profile in [SeasonProfile::Winter, SeasonProfile::Summer, SeasonProfile::Autumn] {
+            for share in [0u64, 20, 40, 60, 80] {
+                let mut t = Tuning::new(Variance::High, true, share, (240, 2880), false);
+                t.climate = Climate::Florida;
+                let mut e = Engine::new(t, share + 1, Kind::ALL.to_vec());
+                let season = season_of(profile);
+                let (mut fair, mut total) = (0i64, 0i64);
+                let (mut now, mut min) = (0u64, 0i64);
+                while min < 2000 * 1440 {
+                    let holder = if e.held.is_some() { Holder::Us } else { Holder::Nobody };
+                    let mut l = look(now, min, false, holder);
+                    l.season = season;
+                    e.tick(&l);
+                    if e.blend.is_some() {
+                        now += 200_000;
+                        let mut l2 = l;
+                        l2.now_ms = now;
+                        e.tick(&l2);
+                    }
+                    if e.spell.unwrap().kind == SpellKind::Fair {
+                        fair += 10;
+                    }
+                    total += 10;
+                    min += 10;
+                    now += 1_000;
                 }
-                if e.spell.unwrap().kind == SpellKind::Fair {
-                    fair += 10;
-                }
-                total += 10;
-                min += 10;
-                now += 1_000;
+                let got = fair as f64 * 100.0 / total as f64;
+                let want = profile.fair_share(share) as f64;
+                assert!((got - want).abs() <= 6.0, "{} fair_share {share}: got {got:.1}% (wanted {want}%)", profile.name());
             }
-            let got = fair as f64 * 100.0 / total as f64;
-            assert!((got - share as f64).abs() <= 6.0, "fair_share {share}: got {got:.1}%");
         }
     }
 
@@ -1346,20 +2012,24 @@ mod tests {
     #[test]
     fn storm_systems_stay_stormy() {
         let mut rng = Rng::new(11);
-        let mut from = Kind::Rain;
-        for _ in 0..2000 {
-            from = pick_next(SpellKind::StormSystem, from, 12, true, &Kind::ALL, &mut rng).unwrap();
-            assert!(from.level() >= 2, "{from:?}");
+        for profile in SeasonProfile::FLORIDA {
+            let mut from = Kind::Rain;
+            for _ in 0..2000 {
+                from = pick_next(SpellKind::StormSystem, from, 12, true, &Kind::ALL, profile, &mut rng).unwrap();
+                assert!(from.level() >= 2, "{}: {from:?}", profile.name());
+            }
         }
     }
 
     #[test]
     fn hurricanes_only_when_allowed() {
         let mut rng = Rng::new(12);
-        let mut from = Kind::Thunderstorm;
-        for _ in 0..5000 {
-            from = pick_next(SpellKind::StormSystem, from, 12, false, &Kind::ALL, &mut rng).unwrap();
-            assert_ne!(from, Kind::Hurricane);
+        for profile in SeasonProfile::FLORIDA {
+            let mut from = Kind::Thunderstorm;
+            for _ in 0..5000 {
+                from = pick_next(SpellKind::StormSystem, from, 12, false, &Kind::ALL, profile, &mut rng).unwrap();
+                assert_ne!(from, Kind::Hurricane, "{}", profile.name());
+            }
         }
     }
 
@@ -1369,7 +2039,7 @@ mod tests {
         let mut rng = Rng::new(13);
         let mut from = Kind::Clouds;
         for _ in 0..1000 {
-            from = pick_next(SpellKind::Mixed, from, 12, true, &avail, &mut rng).unwrap();
+            from = pick_next(SpellKind::Mixed, from, 12, true, &avail, SeasonProfile::Winter, &mut rng).unwrap();
             assert!(avail.contains(&from) && !from.is_fair());
         }
     }
@@ -1377,10 +2047,192 @@ mod tests {
     #[test]
     fn no_fog_by_day() {
         let mut rng = Rng::new(14);
-        for _ in 0..3000 {
-            let k = pick_next(SpellKind::Mixed, Kind::Clouds, 13, true, &Kind::ALL, &mut rng).unwrap();
-            assert_ne!(k, Kind::Fog);
+        for profile in SeasonProfile::FLORIDA {
+            for hour in 10..=21 {
+                for _ in 0..600 {
+                    if let Some(k) = pick_next(SpellKind::Mixed, Kind::Clouds, hour, true, &Kind::ALL, profile, &mut rng) {
+                        assert_ne!(k, Kind::Fog, "{} at {hour}:00", profile.name());
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn every_season_uses_the_games_own_types_for_it() {
+        for profile in SeasonProfile::FLORIDA {
+            for k in Kind::ALL {
+                if let Some(h) = kind_hash(k, profile) {
+                    assert_eq!(Kind::from_hash(h), Some(k), "{}: {k:?} -> {h:#010x}", profile.name());
+                    // The seasonal types and the finer kinds are named in the game's type table;
+                    // a few of the old plain hashes are the game's data's own and have no name
+                    // among the candidates (dark_overcast and the like).
+                    let seasonal = profile != SeasonProfile::Winter;
+                    let fine = matches!(k, Kind::Haze | Kind::HeavyRain | Kind::ThunderLightning | Kind::SunShower | Kind::ShowerMixed);
+                    if seasonal || fine {
+                        let name = hash_name(h);
+                        assert!(GAME_TYPE_NAMES.contains(&name.as_str()), "{}: {k:?} -> {name}", profile.name());
+                    }
+                }
+            }
+        }
+        // A few the game's names make plain.
+        let h = |k, p| kind_hash(k, p);
+        assert_eq!(h(Kind::Thunderstorm, SeasonProfile::Summer), Some(joaat("am_thunder_storm_su")));
+        assert_eq!(h(Kind::Hurricane, SeasonProfile::Autumn), Some(joaat("am_hurricane_au")));
+        assert_eq!(h(Kind::SunShower, SeasonProfile::Summer), Some(joaat("am_shower_clear_su")));
+        assert_eq!(h(Kind::ShowerMixed, SeasonProfile::Summer), Some(joaat("am_shower_mixed_su")));
+        assert_eq!(h(Kind::Haze, SeasonProfile::Summer), Some(joaat("am_haze_su")));
+        assert_eq!(h(Kind::HeavyRain, SeasonProfile::Autumn), Some(joaat("am_heavyrain_au")));
+        assert_eq!(h(Kind::ThunderLightning, SeasonProfile::Autumn), Some(joaat("am_thunder_lightning_au")));
+        assert_eq!(h(Kind::Rain, SeasonProfile::Winter), Some(hash::RAIN));
+        assert_eq!(h(Kind::Rain, SeasonProfile::Classic), Some(hash::RAIN));
+        // What a season has not got, it has not got: the game's spring has no thunder, its
+        // summer no fog and no hurricane, its winter no sun shower.
+        for k in [Kind::Thunder, Kind::ThunderLightning, Kind::Thunderstorm, Kind::TropicalStorm, Kind::Hurricane] {
+            assert_eq!(h(k, SeasonProfile::SpringEarly), None, "{k:?}");
+            assert_eq!(h(k, SeasonProfile::SpringLate), None, "{k:?}");
+        }
+        for k in [Kind::Misty, Kind::Fog, Kind::DarkOvercast, Kind::Hurricane] {
+            assert_eq!(h(k, SeasonProfile::Summer), None, "{k:?}");
+        }
+        for k in [Kind::SunShower, Kind::ShowerMixed] {
+            assert_eq!(h(k, SeasonProfile::Winter), None, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn every_weather_a_season_weighs_has_a_type_in_it() {
+        for profile in SeasonProfile::FLORIDA {
+            for k in Kind::ALL {
+                let (mixed, storm) = profile.weight(k);
+                if mixed > 0 || storm > 0 {
+                    assert!(kind_hash(k, profile).is_some(), "{}: {k:?} is weighed but has no type", profile.name());
+                    assert!(!k.is_fair(), "{}: {k:?}", profile.name());
+                }
+                // And what a season has no type for, it never weighs.
+                if kind_hash(k, profile).is_none() && !k.is_fair() {
+                    assert_eq!((mixed, storm), (0, 0), "{}: {k:?} has no type but is weighed", profile.name());
+                }
+            }
+        }
+    }
+
+    /// Counts what `pick` returns over `n` draws.
+    fn tally(n: usize, mut pick: impl FnMut(&mut Rng) -> Kind) -> HashMap<Kind, usize> {
+        let mut rng = Rng::new(21);
+        let mut out = HashMap::new();
+        for _ in 0..n {
+            *out.entry(pick(&mut rng)).or_insert(0) += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn spring_has_no_thunder_and_summer_no_fog() {
+        for profile in [SeasonProfile::SpringEarly, SeasonProfile::SpringLate] {
+            for hour in 0..24 {
+                for from in Kind::ALL {
+                    for spell in [SpellKind::Mixed, SpellKind::StormSystem] {
+                        for _ in 0..30 {
+                            let mut rng = Rng::new(hour as u64 * 31 + 7);
+                            let k = pick_next(spell, from, hour, true, &Kind::ALL, profile, &mut rng).unwrap();
+                            assert!(!matches!(k, Kind::Thunder | Kind::ThunderLightning | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane), "{} {spell:?} at {hour}: {k:?}", profile.name());
+                        }
+                        let k = pick_any(spell, hour, true, &Kind::ALL, profile, &mut Rng::new(hour as u64 + 3)).unwrap();
+                        assert!(!matches!(k, Kind::Thunder | Kind::ThunderLightning | Kind::Thunderstorm | Kind::TropicalStorm | Kind::Hurricane), "{} {spell:?} at {hour}: {k:?}", profile.name());
+                    }
+                }
+            }
+        }
+        let summer = tally(20_000, |rng| pick_any(SpellKind::Mixed, 8, true, &Kind::ALL, SeasonProfile::Summer, rng).unwrap());
+        for k in [Kind::Fog, Kind::Misty, Kind::DarkOvercast, Kind::Hurricane] {
+            assert!(!summer.contains_key(&k), "summer at 8:00: {k:?}");
+        }
+        for k in [Kind::SunShower, Kind::Haze, Kind::ThunderLightning, Kind::ShowerMixed] {
+            assert!(summer.get(&k).is_some_and(|&n| n > 0), "summer at 8:00: {k:?} never");
+        }
+    }
+
+    #[test]
+    fn summer_storms_come_in_the_afternoon() {
+        let count = |hour: u32, kinds: &[Kind]| {
+            let t = tally(20_000, |rng| pick_any(SpellKind::Mixed, hour, true, &Kind::ALL, SeasonProfile::Summer, rng).unwrap());
+            kinds.iter().map(|k| t.get(k).copied().unwrap_or(0)).sum::<usize>()
+        };
+        let thunder = [Kind::Thunder, Kind::ThunderLightning, Kind::Thunderstorm];
+        let (afternoon, morning) = (count(16, &thunder), count(8, &thunder));
+        assert!(afternoon > morning * 4, "afternoon {afternoon}, morning {morning}");
+        // Most of a summer afternoon among unsettled weathers is not thunder, but thunder is
+        // far likelier there than it is at eight in the morning.
+        assert!(afternoon * 4 > 20_000, "afternoon thunder {afternoon} of 20000");
+    }
+
+    #[test]
+    fn autumn_is_the_hurricane_season() {
+        // In autumn a storm system turns tropical now and then; in winter rarely, in summer and
+        // spring never (and the game has no type for it then either).
+        let hurricanes = |profile: SeasonProfile, hurricanes: bool| {
+            tally(40_000, |rng| pick_next(SpellKind::StormSystem, Kind::Thunderstorm, 15, hurricanes, &Kind::ALL, profile, rng).unwrap())
+                .get(&Kind::Hurricane)
+                .copied()
+                .unwrap_or(0)
+        };
+        let autumn = hurricanes(SeasonProfile::Autumn, true);
+        let winter = hurricanes(SeasonProfile::Winter, true);
+        assert!(autumn > 500, "autumn hurricanes {autumn}");
+        assert!(winter * 4 < autumn, "winter {winter} vs autumn {autumn}");
+        assert_eq!(hurricanes(SeasonProfile::Summer, true), 0);
+        assert_eq!(hurricanes(SeasonProfile::SpringLate, true), 0);
+        assert_eq!(hurricanes(SeasonProfile::Autumn, false), 0);
+        // Autumn's share of storm systems that could turn is the highest.
+        assert!(SeasonProfile::Autumn.storm_system_percent(Variance::High) > SeasonProfile::Summer.storm_system_percent(Variance::High));
+        assert!(SeasonProfile::Summer.storm_system_percent(Variance::High) > SeasonProfile::SpringEarly.storm_system_percent(Variance::High));
+        assert!(SeasonProfile::SpringEarly.storm_system_percent(Variance::High) > SeasonProfile::Winter.storm_system_percent(Variance::High));
+        // And no setting may make storm systems most of the time.
+        for v in [Variance::Low, Variance::Medium, Variance::High, Variance::Extreme] {
+            for p in SeasonProfile::FLORIDA {
+                assert!(p.storm_system_percent(v) <= 60, "{v:?} {}", p.name());
+            }
+        }
+    }
+
+    #[test]
+    fn winter_is_the_dry_season() {
+        // Winter's storm systems are frontal: rain, heavy rain, showers, cloud, drizzle; thunder
+        // seldom; a hurricane or tropical storm all but never.
+        let t = tally(20_000, |rng| pick_any(SpellKind::StormSystem, 14, true, &Kind::ALL, SeasonProfile::Winter, rng).unwrap());
+        let share = |kinds: &[Kind]| kinds.iter().map(|k| t.get(k).copied().unwrap_or(0)).sum::<usize>();
+        let rain = share(&[Kind::Rain, Kind::HeavyRain]);
+        let thunder = share(&[Kind::Thunder, Kind::ThunderLightning, Kind::Thunderstorm]);
+        let tropical = share(&[Kind::TropicalStorm, Kind::Hurricane]);
+        let total: usize = t.values().sum();
+        assert!(rain * 100 >= total * 35, "rain {rain}/{total}");
+        assert!(thunder * 10 <= total, "thunder {thunder}/{total}");
+        assert!(tropical * 25 <= total, "tropical {tropical}/{total}");
+        // Spring and summer storms, on the other hand, are thunderstorms.
+        let summer = tally(20_000, |rng| pick_any(SpellKind::StormSystem, 16, true, &Kind::ALL, SeasonProfile::Summer, rng).unwrap());
+        let s_thunder: usize = [Kind::Thunder, Kind::ThunderLightning, Kind::Thunderstorm].iter().map(|k| summer.get(k).copied().unwrap_or(0)).sum();
+        let s_total: usize = summer.values().sum();
+        assert!(s_thunder * 100 >= s_total * 30, "summer thunder {s_thunder}/{s_total}");
+        // Winter weather is gentler: spells last a little longer than in summer.
+        assert!(SeasonProfile::Winter.weather_scale() > SeasonProfile::Summer.weather_scale());
+    }
+
+    #[test]
+    fn winter_has_its_fog_at_dawn_and_not_all_day() {
+        let mut rng = Rng::new(31);
+        for hour in [13u32, 15, 20] {
+            for _ in 0..1000 {
+                if let Some(k) = pick_next(SpellKind::Mixed, Kind::Clouds, hour, true, &Kind::ALL, SeasonProfile::Winter, &mut rng) {
+                    assert_ne!(k, Kind::Fog, "winter at {hour}:00");
+                }
+            }
+        }
+        let dawn = tally(20_000, |rng| pick_any(SpellKind::Mixed, 5, true, &Kind::ALL, SeasonProfile::Winter, rng).unwrap());
+        assert!(dawn.get(&Kind::Fog).copied().unwrap_or(0) > 300, "winter dawn fog: {:?}", dawn.get(&Kind::Fog));
+        let dusk = tally(20_000, |rng| pick_any(SpellKind::Mixed, 20, true, &Kind::ALL, SeasonProfile::Winter, rng).unwrap());
+        assert_eq!(dusk.get(&Kind::Fog).copied().unwrap_or(0), 0, "winter fog at 20:00");
     }
 
     #[test]

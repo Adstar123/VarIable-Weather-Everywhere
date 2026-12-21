@@ -56,6 +56,11 @@ pub struct Runtime {
     pub index: HashMap<Kind, i32>,
     /// The season fair spells put the game on: the chapter reached's.
     fair_season: Option<Season>,
+    /// The season the weather is following now: its weather types, its weights and its hours
+    /// (`index` and the engine's available weathers are for this season).
+    profile_season: Season,
+    /// The game's weather index we last held, to tell our hold from another's.
+    held_index: Option<i32>,
     data_ready: bool,
     last_data_check: u64,
     hold_by_engine: bool,
@@ -133,6 +138,8 @@ impl Runtime {
             weather: None,
             index: HashMap::new(),
             fair_season: None,
+            profile_season: brain::CHAPTER_ONE,
+            held_index: None,
             data_ready: false,
             last_data_check: 0,
             hold_by_engine: false,
@@ -250,8 +257,12 @@ impl Runtime {
         self.possible = can_step && can_hold && can_clear && can_check && can_clock;
         if self.possible {
             log!(
-                "weather spells: {}% fair (the game's own weather for the chapter reached), the rest unsettled; spells of {} to {} minutes of play; variance {}{}",
+                "weather spells: {}% fair (the game's own weather for the chapter reached; {}), the rest unsettled; spells of {} to {} minutes of play; variance {}{}",
                 self.cfg.fair_share,
+                match self.cfg.climate {
+                    brain::Climate::Florida => "the season leans it: winter the driest, summer and autumn the wettest",
+                    brain::Climate::Off => "the same all year (climate off)",
+                },
                 self.cfg.spell_minutes_min,
                 self.cfg.spell_minutes_max,
                 self.cfg.variance.name(),
@@ -329,28 +340,19 @@ impl Runtime {
             self.fair_season.map_or("the game's season as it is (no chapter reached yet)", |s| s.name)
         );
         self.ensure_fair_season();
-        let mut available = Vec::new();
-        for k in Kind::ALL {
-            if let Some(i) = self.eng.weather_index(k.hash()) {
-                self.index.insert(k, i);
-                available.push(k);
-            }
-        }
-        let missing: Vec<&str> = Kind::ALL.iter().filter(|k| !available.contains(k)).map(|k| k.name()).collect();
-        log!(
-            "weathers the mod can use: {}{}",
-            available.iter().map(|k| k.name()).collect::<Vec<_>>().join(", "),
-            if missing.is_empty() { String::new() } else { format!("; not in this game: {}", missing.join(", ")) }
-        );
+        // The weather follows the season the game is on now (the chapter's, once put on).
+        self.profile_season = self.season_now();
+        let available = self.rebuild_index();
         if available.iter().filter(|k| !k.is_fair()).count() >= 3 {
             let per = brain::WEATHER_MINUTES_PER_REAL_MINUTE;
-            let tuning = brain::Tuning::new(
+            let mut tuning = brain::Tuning::new(
                 self.cfg.variance,
                 self.cfg.hurricanes,
                 self.cfg.fair_share,
                 (self.cfg.spell_minutes_min * per, self.cfg.spell_minutes_max * per),
                 self.fast(),
             );
+            tuning.climate = self.cfg.climate;
             let mut engine = brain::Engine::new(tuning, self.seed, available);
             let clock_min = (self.weather_ms / 60_000) as i64;
             if let Some(saved) = self.pending.take() {
@@ -377,7 +379,15 @@ impl Runtime {
                     engine.forced = Some(k);
                     log!("force = {}: holding it all the time instead of the spells", k.name());
                 } else {
-                    log!("force = {}: not in this game, the spells run instead", k.name());
+                    log!(
+                        "force = {}: {}; the spells run instead",
+                        k.name(),
+                        if brain::kind_hash(k, brain::SeasonProfile::of(self.profile_season, self.cfg.climate)).is_some() {
+                            "not in this game"
+                        } else {
+                            "not a weather of this season"
+                        }
+                    );
                 }
             }
             self.weather = Some(engine);
@@ -393,6 +403,86 @@ impl Runtime {
             }
         } else {
             log!("weather spells: OFF (fewer than three usable weathers)");
+        }
+    }
+
+    /// The season the game is on, as the profiles know it: the one read from the game, or the
+    /// chapter's before the game has read its season, or chapter 1's.
+    fn season_now(&mut self) -> Season {
+        let (s, c) = self.season();
+        if s != 0 {
+            return Season { season: s, cycle: c, name: brain::season_name(s, c) };
+        }
+        self.fair_season.unwrap_or(brain::CHAPTER_ONE)
+    }
+
+    /// Works out the game's weather index for each of the mod's weathers in `profile_season`:
+    /// fills `index`, and returns the weathers the season has in this game (what the engine can
+    /// use). Says what the season has, what it has no type for, and what this game lacks.
+    fn rebuild_index(&mut self) -> Vec<Kind> {
+        let profile = self.profile();
+        let mut index = HashMap::new();
+        let mut available = Vec::new();
+        let mut off_season = Vec::new();
+        let mut missing = Vec::new();
+        for k in Kind::ALL {
+            let Some(h) = brain::kind_hash(k, profile) else {
+                off_season.push(k.name());
+                continue;
+            };
+            match self.eng.weather_index(h) {
+                Some(i) => {
+                    index.insert(k, i);
+                    available.push(k);
+                }
+                None => missing.push(k.name()),
+            }
+        }
+        self.index = index;
+        log!(
+            "weathers the mod can use in {}: {}{}{}",
+            profile.name(),
+            available.iter().map(|k| k.name()).collect::<Vec<_>>().join(", "),
+            if off_season.is_empty() { String::new() } else { format!("; the season has no type for: {}", off_season.join(", ")) },
+            if missing.is_empty() { String::new() } else { format!("; not in this game: {}", missing.join(", ")) }
+        );
+        available
+    }
+
+    /// The profile of the season the weather is in.
+    fn profile(&self) -> brain::SeasonProfile {
+        brain::SeasonProfile::of(self.profile_season, self.cfg.climate)
+    }
+
+    /// The game's hash for weather `k` now: its type for the season (its plain type when the
+    /// season has none).
+    fn hash_for(&self, k: Kind) -> u32 {
+        brain::kind_hash(k, self.profile()).unwrap_or(k.hash())
+    }
+
+    /// The game's season has changed (the chapter reached, or a mission): the weather follows the
+    /// new season from now on: its weather types, its weights and its hours.
+    fn refresh_profile(&mut self) {
+        if !self.data_ready {
+            return;
+        }
+        let season = self.season_now();
+        if season == self.profile_season {
+            return;
+        }
+        let was = self.profile();
+        self.profile_season = season;
+        self.held_index = None;
+        self.checked_from = None;
+        let now = self.profile();
+        log!("the season is now {} (was {})", now.name(), was.name());
+        let available = self.rebuild_index();
+        if let Some(w) = self.weather.as_mut() {
+            w.season_changed(available);
+            if let Some(k) = w.forced.filter(|k| !w.available.contains(k)) {
+                w.forced = None;
+                log!("force = {}: not a weather of {}; the spells run instead", k.name(), now.name());
+            }
         }
     }
 
@@ -540,9 +630,8 @@ impl Runtime {
         if p < 0 {
             return Holder::Nobody;
         }
-        let held = self.weather.as_ref().and_then(|w| w.held);
-        match held.and_then(|k| self.index.get(&k)) {
-            Some(&i) if i == p => Holder::Us,
+        match self.held_index {
+            Some(i) if i == p => Holder::Us,
             _ => Holder::Other,
         }
     }
@@ -558,6 +647,7 @@ impl Runtime {
         if !by_command && self.clear_by_engine {
             self.eng.clear();
         }
+        self.held_index = None;
     }
 
     /// Starts the game's own transition to weather `hash` over `secs` (a hash the game has).
@@ -709,6 +799,7 @@ impl Runtime {
         match act {
             Act::Nothing => {}
             Act::Step { from, to, t, len_ms } => {
+                let to_hash = self.hash_for(to);
                 let from_ok = match self.checked_from {
                     Some((h, ok)) if h == from => ok,
                     _ => {
@@ -729,7 +820,7 @@ impl Runtime {
                     // while a weather is held); the hold lands just before it ends.
                     if t == 0.0 {
                         let secs = len_ms as f32 / 1000.0 * TRANSITION_STRETCH;
-                        self.transition(to.hash(), secs);
+                        self.transition(to_hash, secs);
                         log!("weather: {} -> {} (the game blends over {:.0} s)", brain::hash_name(from), to.name(), secs);
                     }
                     return;
@@ -739,22 +830,22 @@ impl Runtime {
                 }
                 // SAFETY: (u32 from, u32 to, f32 blend, bool), both weathers checked above.
                 unsafe {
-                    self.n.call(id::SET_CURR_WEATHER_STATE, &[u32_arg(from), u32_arg(to.hash()), f32_arg(t), bool_arg(false)])
+                    self.n.call(id::SET_CURR_WEATHER_STATE, &[u32_arg(from), u32_arg(to_hash), f32_arg(t), bool_arg(false)])
                 };
             }
             Act::Hold(k) => {
                 // The game's own command first: under the weather lock it resets the forced
                 // transition and holds the type now (Weather_SetNowPersist, flags 0). The engine
                 // call is the fallback.
-                let by_command = self.index.contains_key(&k) && self.n.has(id::SET_WEATHER_TYPE);
+                let idx = self.index.get(&k).copied();
+                let by_command = idx.is_some() && self.n.has(id::SET_WEATHER_TYPE);
                 if by_command {
-                    self.hold_hash(k.hash());
+                    self.hold_hash(self.hash_for(k));
                 }
-                if !by_command && self.hold_by_engine {
-                    if let Some(&i) = self.index.get(&k) {
-                        self.eng.hold(i);
-                    }
+                if !by_command && self.hold_by_engine && let Some(i) = idx {
+                    self.eng.hold(i);
                 }
+                self.held_index = if by_command || self.hold_by_engine { idx } else { None };
                 log!("weather: now {} (held)", k.name());
             }
             Act::Release => {
@@ -766,6 +857,7 @@ impl Runtime {
                     self.release();
                 }
                 self.ensure_fair_season();
+                self.refresh_profile();
             }
         }
     }
@@ -820,10 +912,16 @@ impl Runtime {
                 }
             };
             if act == Act::Nothing && i != 3 {
-                log!(
-                    "key: {what}: not now ({})",
-                    if look.busy { "a story mission runs" } else if look.quiet { "the screen is loading or faded" } else { "the mod is switched off" }
-                );
+                let why = if look.busy {
+                    "a story mission runs"
+                } else if look.quiet {
+                    "the screen is loading or faded"
+                } else if i == 1 && !w.available.contains(&storm) {
+                    "this season has no such weather (see storm = in the ini)"
+                } else {
+                    "the mod is switched off"
+                };
+                log!("key: {what}: not now ({why})");
             } else {
                 log!("key: {what}");
             }
@@ -878,7 +976,18 @@ impl Runtime {
         }
         self.last_clock_min = Some(game_min);
         let clock_min = self.weather_clock(now, self.data_ready && !quiet);
-        let look = Look { now_ms: now, clock_min, busy: self.in_mission, quiet, from, to, blend, holder: self.holder(), hour };
+        let look = Look {
+            now_ms: now,
+            clock_min,
+            busy: self.in_mission,
+            quiet,
+            from,
+            to,
+            blend,
+            holder: self.holder(),
+            hour,
+            season: self.profile_season,
+        };
 
         if !self.first_tick_logged {
             self.first_tick_logged = true;
@@ -956,6 +1065,7 @@ impl Runtime {
         if fair && idle == brain::Idle::Running && !quiet && now.wrapping_sub(self.last_fair_check) >= FAIR_SEASON_CHECK_MS {
             self.last_fair_check = now;
             self.ensure_fair_season();
+            self.refresh_profile();
         }
         if self.n.faults >= 20 {
             crate::hook::stop("20 faults in game commands");

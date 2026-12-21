@@ -13,14 +13,18 @@ build the story never moves the season on, so most playthroughs see sun, sun and
 This mod fixes that, without making you play further into the story. The weather comes in
 **spells**, timed in minutes of play:
 
-* **Fair spells** take about 40% of the time (`fair_share`). The mod lets go completely and the
-  game plays its own weather for the chapter you've reached (in chapter 1, mostly sun and clear
-  skies), as before.
+* **Fair spells** take about 40% of the time (`fair_share`), leaned by the season under
+  `climate = florida` (see below). The mod lets go completely and the game plays its own weather
+  for the chapter you've reached (in chapter 1, mostly sun and clear skies), as before.
 * **Unsettled spells** take the rest. This is the mod's own weather, never plain sun. Within a
   spell it moves around freely, not in a line: clouds → overcast → thunder → rain → storm → rain →
   overcast → storm... Nearby changes are likelier, but anything can follow anything. Some
-  unsettled spells are **storm systems** that stay on the stormy end (rain, thunder,
-  thunderstorms, tropical storms, a rare hurricane).
+  unsettled spells are **storm systems** that stay on the stormy end (rain, heavy rain, thunder,
+  thunderstorms, tropical storms, a hurricane).
+* **The weather follows the Florida year.** With `climate = florida` (the default) the weather
+  changes with the season of the chapter you are on: winter is the dry season, spring is bright,
+  summer is the wet season with afternoon thunderstorms, autumn is the hurricane season. It uses
+  the game's own weather types for each season. See [The Florida year](#the-florida-year-climate--florida).
 * A spell lasts **10 to 90 minutes of play** (about 35 on average). Within an unsettled spell a
   weather usually lasts 4 to 12 minutes (`variance = high`), now and then up to about 45, storms
   most of all. A fair spell is always followed by an unsettled one, and one stretch of rain and
@@ -47,11 +51,47 @@ to arrive. Before the rain fix, a tour of the rain and storm types (development 
 found that only the tropical storm and the hurricane put real rain on the player: rain, heavy
 rain and thunder brought clouds and nothing else.
 
-Over 3,000 simulated hours of play at `variance = high` (`cargo run --release --example simulate`),
-the time comes out as: fair 40%, overcast 11%, dark overcast 8.5%, rain 8%, clouds 6.5%,
-showers 6%, thunder 5%, thunderstorms 5%, drizzle 5%, tropical storms 2%, mist and fog 3%,
-hurricanes 0.3%. So the mod's own rain and storms take about a third of the time (plus whatever
-rain the fair spells bring); with `fair_share = 0`, about two thirds.
+### The Florida year (`climate = florida`)
+
+The game already names a weather type for each season: its `am_*` types for winter (the plain
+ones), `am_*_sp` for spring, `am_*_su` for summer and `am_*_au` for autumn. Those types already
+tell southern Florida's year, and the mod follows them: with `climate = florida` (the default)
+the weather depends on the season of the chapter the save has reached.
+
+* **Winter (chapter 1) is the dry season.** Mostly fair: `fair_share` +28 points, up to 95.
+  Unsettled spells are cold-front weather: clouds, overcast, drizzle, rain, heavy rain, showers,
+  and mist and fog in the morning; thunder only now and then, and the very rare off-season
+  tropical storm.
+* **Spring (chapters 2 and 3) is bright and breezy.** Early spring +22 points of fair weather,
+  late spring +12. Showers, mixed showers, sun showers, rain, heavy rain and dawn fog; the game
+  has no spring thunder type at all, so there is none here. Late spring is the wetter of the two,
+  with more afternoon showers and heavy rain in its storm systems.
+* **Summer (chapter 4) is the wet season.** +5 points. Heat haze, sun showers, mixed showers,
+  heavy rain, thunderstorms and tropical storms. Thunder builds through the afternoon: from 13:00
+  to 19:00 it is more than four times likelier than at eight in the morning, and the night is
+  quiet. The game has no summer fog or hurricane type, so summer has neither.
+* **Autumn (chapter 5) is the hurricane season.** No fair-weather bonus, and the most storm
+  systems (130% of the variance's share, at most 60%). Hurricanes come with its storm systems
+  (when `hurricanes = 1`), with tropical storms, thunderstorms, thunder and lightning, and fog
+  and mist are back in the small hours.
+
+The season also scales how often storm systems come (winter 35% of what `variance` says, early
+spring 45%, late spring 60%, summer 90%, autumn 130%) and how long a weather lasts (winter's
+fronts linger, 115%; summer's showers pass quicker, 90%). A season only draws weathers the game
+has a type for in it, and every change uses that season's type (`am_rain_su` in summer, and so
+on): the clouds, the light and the rain are the season's own. A storm system in autumn can turn
+into a hurricane; in winter it stays a front. Set `climate = off` for one set of weather all
+year, as before.
+
+Over 600 simulated in-game days of play at `variance = high` and `fair_share = 40` (`cargo run
+--release --example simulate -- high 480 42 40 all`), the mod's own rain and storms (drizzle to
+hurricane) take: winter 10% of the time, early spring 24%, late spring 33%, summer 36%, autumn
+41%; fair spells take 70%, 63%, 51%, 45% and 39%. In summer, thunderstorms, thunder and lightning
+and thunder make up 12% and tropical storms 4%; winter's rain is mostly drizzle, rain and
+showers. Hurricanes take 0.9% of autumn. With `climate = off` the time comes out as before: fair
+40%, overcast 10%, dark overcast 8%, rain 8%, clouds 7%, showers 6%, thunder 6%, drizzle 5%,
+thunderstorms 5%, tropical storms 2%, mist and fog 4%, hurricanes 0.4% (the mod's own rain and
+storms about a third of the time; with `fair_share = 0`, about two thirds).
 
 ## Install
 
@@ -117,12 +157,13 @@ folder. The development keys show a short message instead of a beep.
 | Setting | Default | |
 |---|---|---|
 | `enabled` | `1` | `0` turns the whole mod off. |
-| `fair_share` | `40` | Percent of the time in fair spells (the game's own weather for your chapter). |
+| `fair_share` | `40` | Percent of the time in fair spells (the game's own weather for your chapter). With `climate = florida` the season leans it: winter +28 points, early spring +22, late spring +12, summer +5, autumn as set (0 and 100 stay as they are). |
+| `climate` | `florida` | `florida`: the weather follows the season of the chapter you are on (winter, spring, summer, autumn: see above). `off`: one set of weather all year, as before. |
 | `spell_minutes_min` / `spell_minutes_max` | `10` / `90` | How long a spell lasts, in real minutes of play. |
-| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 6–16 minutes, few storm systems), `medium` (5–14), `high` (4–12, storm systems often), `extreme` (3–8, storm systems half the time). |
-| `hurricanes` | `1` | A rare hurricane in storm systems. |
+| `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 6–16 minutes, few storm systems), `medium` (5–14), `high` (4–12, storm systems often), `extreme` (3–8, storm systems half the time). With `climate = florida` the season scales how often storm systems come (winter 35% of that, early spring 45%, late spring 60%, summer 90%, autumn 130%, at most 60%). |
+| `hurricanes` | `1` | Hurricanes in storm systems. With `climate = florida`: autumn's storm systems (and very rarely winter's); the game has no summer or spring hurricane type. |
 | `rain_fix` | `1` | Rain weathers whose precipitation preset is dry get the game's own rainy one, so the rain falls. Story missions keep the game's presets. |
-| `force` | `none` | One weather all the time instead of the spells, e.g. `Thunderstorm`. |
+| `force` | `none` | One weather all the time instead of the spells, e.g. `Thunderstorm`. The season must have it too (with `climate = florida`: no `Hurricane` in summer, no `Sun shower` in winter). |
 | `dev` | `0` | Development mode (below). |
 
 ## Development mode
@@ -202,9 +243,18 @@ PengVIn made through its guarded calls. A command
 that faults is logged instead of crashing the game, and after 20 faults the mod stops itself.
 
 The weather logic in `src/brain.rs` makes no game calls, so it is unit-tested: `cargo test`.
-`examples/simulate.rs` shows a timeline and the time shares over any number of hours of play.
+`examples/simulate.rs` shows a timeline and the time shares over any number of hours of play
+(`cargo run --release --example simulate -- [variance] [hours] [seed] [fair_share] [season|all] [florida|off]`).
 `examples/offline_check.rs` runs the binding and site checks against a `game_scarlett_master.exe`
 on disk without starting it.
+
+Under `climate = florida` the runtime reads the season the game is on (after putting it on the
+chapter's season in a fair spell) and looks up the game's weather type for each of the mod's
+weathers in that season: `am_rain_sp` in spring, `am_rain_su` in summer, `am_rain_au` in autumn,
+the plain `am_rain` in winter (`kind_hash` in `src/brain.rs`). All changes use the season's type,
+and the weathers a season has no type for are left out of its spells. When the season changes (a
+chapter is reached), the weathers on offer and the weights follow: a weather the new season has no
+type for is dropped, and the next spell starts in the new season.
 
 ## Build
 

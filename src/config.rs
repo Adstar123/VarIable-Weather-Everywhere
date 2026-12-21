@@ -1,6 +1,6 @@
 //! `VarIableWeather.ini`, beside the DLL: read at start, written with the defaults when missing.
 
-use crate::brain::{Kind, Variance};
+use crate::brain::{Climate, Kind, Variance};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -8,6 +8,8 @@ pub struct Config {
     pub enabled: bool,
     /// Percent of the time in fair spells (the game's own weather for the chapter reached).
     pub fair_share: u64,
+    /// The year the weather follows: Florida's seasons (`climate = florida`) or one set all year.
+    pub climate: Climate,
     /// Real minutes of play a spell lasts (min, max).
     pub spell_minutes_min: u64,
     pub spell_minutes_max: u64,
@@ -38,6 +40,7 @@ impl Default for Config {
         Config {
             enabled: true,
             fair_share: 40,
+            climate: Climate::Florida,
             spell_minutes_min: 10,
             spell_minutes_max: 90,
             variance: Variance::High,
@@ -74,7 +77,25 @@ pub const DEFAULT_INI: &str = "\
 enabled = 1
 
 ; Percent of the time in fair spells. The rest is unsettled.
+; With climate = florida the season leans it: winter is the driest (+28 points), early spring
+; +22, late spring +12, summer +5, autumn as set. 0 and 100 stay as they are.
 fair_share = 40
+
+; The year the weather follows:
+;   florida = the season of the chapter you are on, as southern Florida's year goes:
+;             winter (chapter 1) the dry season: mostly fair, cold fronts with clouds, overcast,
+;               drizzle, rain and heavy rain, fog and mist in the morning; thunder rarely;
+;             spring (chapters 2 and 3) bright and breezy: showers, sun showers, mixed showers;
+;               the game has no spring thunder type, so none here;
+;             summer (chapter 4) the wet season: heat haze, sun showers, heavy rain, thunderstorms
+;               that build in the afternoon (13:00 to 19:00) and clear overnight, tropical storms;
+;               no fog and no hurricane (the game has neither in summer);
+;             autumn (chapter 5) the hurricane season: thunder and lightning, thunderstorms,
+;               tropical storms and hurricanes, fog and mist back in the small hours.
+;             The game's own weather types for each season are used (its am_*_sp, am_*_su and
+;             am_*_au types; the plain am_* types in winter).
+;   off     = one set of weather all year, as the mod had it before.
+climate = florida
 
 ; How long a spell lasts, in real minutes of play.
 spell_minutes_min = 10
@@ -87,9 +108,12 @@ spell_minutes_max = 90
 ;   high    = 4 to 12 minutes, storm systems often
 ;   extreme = 3 to 8 minutes, storm systems half the time
 ; Now and then one weather lasts longer (up to about 45 minutes), storms most of all.
+; With climate = florida the season scales how often storm systems come: winter 35% of the above,
+; early spring 45%, late spring 60%, summer 90%, autumn 130% (at most 60%).
 variance = high
 
-; 1 = a rare hurricane in storm systems.
+; 1 = hurricanes in storm systems. With climate = florida they come with autumn's storms (and
+; very rarely with winter's); the game has no summer or spring hurricane type.
 hurricanes = 1
 
 ; 1 = rain that falls. Under larp most of the game's rain weathers (its own and the mod's) bring
@@ -99,7 +123,8 @@ hurricanes = 1
 rain_fix = 1
 
 ; One weather all the time instead of the spells, e.g. force = Hurricane (or Tropical storm,
-; Thunderstorm, Rain...). It is there as soon as you load in.
+; Thunderstorm, Rain...). It is there as soon as you load in. The season must have the weather
+; too (with climate = florida: no hurricane in summer, no sun shower or mixed shower in winter).
 ; Story missions still get their own weather. none = the spells as usual.
 force = none
 
@@ -128,8 +153,9 @@ key_new_spell = Home
 key_toggle = End
 key_status = Delete
 
-; What the storm key starts with: Clouds, Overcast, Dark overcast, Drizzle, Shower, Rain,
-; Thunder, Thunderstorm, Tropical storm, Hurricane, Misty, Fog.
+; What the storm key starts with: Clouds, Overcast, Dark overcast, Misty, Fog, Heat haze, Drizzle,
+; Shower, Mixed shower, Sun shower, Rain, Heavy rain, Thunder, Thunder and lightning, Thunderstorm,
+; Tropical storm, Hurricane. (The key does nothing where the season has no such weather.)
 storm = Tropical storm
 ";
 
@@ -186,6 +212,7 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
         let ok = match k.as_str() {
             "enabled" => flag(v).map(|b| c.enabled = b).is_some(),
             "fair_share" => v.parse::<u64>().ok().filter(|&p| p <= 100).map(|p| c.fair_share = p).is_some(),
+            "climate" => Climate::parse(v).map(|x| c.climate = x).is_some(),
             "spell_minutes_min" => v.parse::<u64>().ok().filter(|&m| (2..=600).contains(&m)).map(|m| c.spell_minutes_min = m).is_some(),
             "spell_minutes_max" => v.parse::<u64>().ok().filter(|&m| (2..=600).contains(&m)).map(|m| c.spell_minutes_max = m).is_some(),
             // Before 0.2: in-game hours, about two real minutes each on the mod's clock now.
@@ -262,6 +289,19 @@ mod tests {
         assert_eq!(c.key_storm, 0x76);
         assert_eq!(c.storm_kind, Kind::Rain);
         assert_eq!(c.key_next, 0x6B);
+    }
+
+    #[test]
+    fn climate_is_read() {
+        let mut p = Vec::new();
+        assert_eq!(parse("climate = florida\n", &mut p).climate, Climate::Florida);
+        assert_eq!(parse("climate = off\n", &mut p).climate, Climate::Off);
+        assert_eq!(parse("climate = classic\n", &mut p).climate, Climate::Off);
+        assert_eq!(parse("climate = 0\n", &mut p).climate, Climate::Off);
+        assert!(p.is_empty(), "{p:?}");
+        let c = parse("climate = tropical\n", &mut p);
+        assert_eq!(c.climate, Climate::Florida);
+        assert_eq!(p.len(), 1, "{p:?}");
     }
 
     #[test]
