@@ -65,6 +65,8 @@ pub struct Runtime {
     /// The running mission has the weather (it set its own or cleared ours): the spells wait.
     mission_weather: MissionWeather,
     mission_busy: bool,
+    /// The game's held type index when the engine last let go (the game may keep it a while).
+    released: Option<i32>,
     mission_known: bool,
     mission_flag: MissionFlag,
     /// The mission flag as last logged.
@@ -144,6 +146,7 @@ impl Runtime {
             in_mission: false,
             mission_weather: MissionWeather::default(),
             mission_busy: false,
+            released: None,
             mission_known: false,
             mission_flag: MissionFlag::default(),
             flag_logged: Some(false),
@@ -541,20 +544,15 @@ impl Runtime {
     }
 
     fn holder(&self) -> Holder {
-        let Some(p) = self.eng.persisting() else { return Holder::Unknown };
-        if p < 0 {
-            return Holder::Nobody;
-        }
-        let held = self.weather.as_ref().and_then(|w| w.held);
-        match held.and_then(|k| self.index.get(&k)) {
-            Some(&i) if i == p => Holder::Us,
-            _ => Holder::Other,
-        }
+        let held = self.weather.as_ref().and_then(|w| w.held).and_then(|k| self.index.get(&k).copied());
+        brain::holder_of(self.eng.persisting(), held, self.released)
     }
 
     // --- Doing ----------------------------------------------------------------------------------------
 
     fn release(&mut self) {
+        // The game may keep this hold while it blends back to its cycle (`brain::holder_of`).
+        self.released = self.eng.persisting().filter(|&p| p >= 0);
         // The game's own command first: it finds where the natural cycle should be, blends there
         // and then clears the hold. The engine call (an abrupt clear) is the fallback.
         // SAFETY: no arguments.
@@ -748,6 +746,7 @@ impl Runtime {
                 };
             }
             Act::Hold(k) => {
+                self.released = None;
                 // The game's own command first: under the weather lock it resets the forced
                 // transition and holds the type now (Weather_SetNowPersist, flags 0). The engine
                 // call is the fallback.
@@ -872,6 +871,9 @@ impl Runtime {
         let now = self.now_ms();
         self.resolve_data(now);
         self.check_mission(now);
+        if self.eng.persisting() == Some(-1) {
+            self.released = None;
+        }
         let holder = self.holder();
         let ours = self.weather.as_ref().is_some_and(|w| w.holding());
         let was_busy = self.mission_busy;

@@ -517,6 +517,20 @@ pub struct MissionFlag {
     pub stuck: bool,
 }
 
+/// Who holds the weather, from the game's held type index (`persisting`: `None` unreadable, -1
+/// none), the index of the weather the engine holds, and the one it last let go of. Letting go
+/// with the game's command, the game may keep that hold while it blends back to its cycle: it is
+/// nobody's then, not another script's.
+pub fn holder_of(persisting: Option<i32>, held: Option<i32>, released: Option<i32>) -> Holder {
+    match persisting {
+        None => Holder::Unknown,
+        Some(p) if p < 0 => Holder::Nobody,
+        Some(p) if Some(p) == held => Holder::Us,
+        Some(p) if Some(p) == released => Holder::Nobody,
+        Some(_) => Holder::Other,
+    }
+}
+
 /// Whether a running mission has the weather. A mission that leaves the weather alone (a side
 /// job) doesn't stop the spells; one that sets its own weather, or clears the engine's, keeps the
 /// weather until it ends.
@@ -1776,5 +1790,18 @@ mod tests {
         assert!(matches!(e.tick(&look(len, 1, false, Holder::Nobody)), Act::Hold(_)));
         assert!(e.holding());
         assert!(m.update(true, Holder::Nobody, e.holding()));
+    }
+
+    #[test]
+    fn who_holds_the_weather_from_the_games_hold_and_ours() {
+        assert_eq!(holder_of(None, Some(3), None), Holder::Unknown);
+        assert_eq!(holder_of(Some(-1), Some(3), None), Holder::Nobody);
+        assert_eq!(holder_of(Some(3), Some(3), None), Holder::Us);
+        assert_eq!(holder_of(Some(5), Some(3), None), Holder::Other);
+        assert_eq!(holder_of(Some(5), None, None), Holder::Other);
+        // The game may keep the hold of a weather the engine let go of while it blends back to
+        // its cycle: that one is nobody's.
+        assert_eq!(holder_of(Some(3), None, Some(3)), Holder::Nobody);
+        assert_eq!(holder_of(Some(5), None, Some(3)), Holder::Other);
     }
 }
