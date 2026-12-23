@@ -134,7 +134,7 @@ pub fn write_log(line: &str) {
 pub fn toast(text: &str) {
     if let Some(h) = host() {
         // SAFETY: as above.
-        unsafe { (h.toast)(h.ctx, Utf8::new(text), 1_500) };
+        unsafe { (h.toast)(h.ctx, Utf8::new(text), 3_000) };
     }
 }
 
