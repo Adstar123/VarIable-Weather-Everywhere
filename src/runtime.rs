@@ -26,6 +26,40 @@ const STATE_SAVE_MS: u64 = 15_000;
 /// The game's own transition runs this much longer than the mod's blend, so the hold lands while
 /// it is still (just) running: the weather never falls back to the old one in between.
 const TRANSITION_STRETCH: f32 = 1.03;
+
+/// The development keys, in the order [`Runtime::keys`] reads them.
+const KEY_NEXT: usize = 0;
+const KEY_STORM: usize = 1;
+const KEY_SPELL: usize = 2;
+const KEY_TOGGLE: usize = 3;
+const KEY_STATUS: usize = 4;
+
+/// What key `i` did, with the mod now `on`.
+fn key_text(i: usize, on: bool, act: Act, look: &Look) -> String {
+    let what = match i {
+        KEY_NEXT => "next weather",
+        KEY_STORM => "storm system",
+        KEY_SPELL => "new spell",
+        _ => return if on { "mod on" } else { "mod off (the game's own weather)" }.into(),
+    };
+    match act {
+        Act::Step { to, .. } | Act::Hold(to) => format!("{what}: {}", to.name()),
+        Act::Fair { .. } | Act::Release => format!("{what}: the game's own weather"),
+        Act::Nothing => format!(
+            "{what}: not now, {}",
+            if !on {
+                "the mod is off"
+            } else if look.busy {
+                "a mission has the weather"
+            } else if look.quiet {
+                "the screen is loading or faded"
+            } else {
+                "no weather fits"
+            }
+        ),
+    }
+}
+
 /// Development tour: the rain and storm types, each blended to and held for a while, with the rain
 /// that reaches the camera measured.
 const TOUR: &[&str] = &[
@@ -800,40 +834,35 @@ impl Runtime {
             if !pressed {
                 continue;
             }
-            os::key_taken();
-            if i == 4 {
-                self.status(look);
-                continue;
-            }
-            if self.tour.is_some() {
-                log!("key: the tour is running (set tour = 0 in the ini to skip it)");
-                continue;
-            }
-            let storm = self.cfg.storm_kind;
-            let Some(w) = self.weather.as_mut() else {
-                log!("key: the weather spells are not running (yet)");
-                continue;
-            };
-            let (what, act) = match i {
-                0 => ("next weather", w.next_now(look)),
-                1 => ("storm system", w.storm_now(look, storm)),
-                2 => ("new spell", w.new_spell_now(look)),
-                _ => {
-                    let on = !w.on;
-                    (if on { "mod on" } else { "mod off (the game's own weather)" }, w.set_on(on, look))
-                }
-            };
-            if act == Act::Nothing && i != 3 {
-                log!(
-                    "key: {what}: not now ({})",
-                    if look.busy { "a mission has the weather" } else if look.quiet { "the screen is loading or faded" } else { "the mod is switched off" }
-                );
-            } else {
-                log!("key: {what}");
-            }
+            let (said, act) = self.press(i, look);
+            log!("key: {said}");
+            os::key_said(&said);
             self.apply(act);
             self.log_spell(look);
         }
+    }
+
+    /// Does what key `i` is for: what to tell the player, and what is left to do.
+    fn press(&mut self, i: usize, look: &Look) -> (String, Act) {
+        if i == KEY_STATUS {
+            self.status(look);
+            return ("status written to the log".into(), Act::Nothing);
+        }
+        if self.tour.is_some() {
+            return ("not now: the tour is running (tour = 0 in the ini skips it)".into(), Act::Nothing);
+        }
+        let storm = self.cfg.storm_kind;
+        let Some(w) = self.weather.as_mut() else {
+            return ("not now: the weather spells are not running (yet)".into(), Act::Nothing);
+        };
+        let act = match i {
+            KEY_NEXT => w.next_now(look),
+            KEY_STORM => w.storm_now(look, storm),
+            KEY_SPELL => w.new_spell_now(look),
+            KEY_TOGGLE => w.set_on(!w.on, look),
+            _ => Act::Nothing,
+        };
+        (key_text(i, w.on, act, look), act)
     }
 
     fn status(&mut self, l: &Look) {
@@ -989,5 +1018,24 @@ pub fn tick() {
     };
     if let Some(rt) = g.as_mut() {
         rt.frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_says_what_it_did() {
+        let look = |busy, quiet| Look { now_ms: 0, clock_min: 0, busy, quiet, from: 0, to: 0, blend: 0.0, holder: Holder::Us, hour: 12 };
+        let free = look(false, false);
+        let rain = Act::Step { from: 0, to: Kind::Rain, t: 0.0, len_ms: 1 };
+        assert_eq!(key_text(KEY_NEXT, true, rain, &free), "next weather: Rain");
+        assert_eq!(key_text(KEY_SPELL, true, Act::Fair { release: true }, &free), "new spell: the game's own weather");
+        assert_eq!(key_text(KEY_TOGGLE, true, Act::Nothing, &free), "mod on");
+        assert_eq!(key_text(KEY_TOGGLE, false, Act::Release, &free), "mod off (the game's own weather)");
+        // Off comes first: nothing else matters then.
+        assert_eq!(key_text(KEY_NEXT, false, Act::Nothing, &look(true, true)), "next weather: not now, the mod is off");
+        assert_eq!(key_text(KEY_STORM, true, Act::Nothing, &look(true, false)), "storm system: not now, a mission has the weather");
     }
 }

@@ -110,7 +110,7 @@ This needs a PengVIn with native mods.
 
 The settings are in the `VarIableWeather.ini` in that folder. The log is in `.pengvin/logs/` in the
 mods folder, and `VarIableWeather.state` in `.pengvin/data/`, so it stays when you replace the mod's
-folder. The development keys show a short message instead of a beep.
+folder. The development keys show what they did instead of a beep.
 
 ## Settings (`VarIableWeather.ini`)
 

@@ -54,8 +54,8 @@ pub fn key_down(vk: u32) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
 }
 
-/// Tells the player a development key was taken.
-pub fn key_taken() {
+/// Tells the player a development key was taken (what it did is in the log).
+pub fn key_said(_text: &str) {
     // SAFETY: a system sound.
     unsafe { MessageBeep(0) };
 }
