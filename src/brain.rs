@@ -765,6 +765,8 @@ pub struct Engine {
     last_clock: Option<i64>,
     /// When the current stretch of rain and storms began (in-game minute).
     stormy_since: Option<i64>,
+    /// Fog started by the storm key, which the morning burn-off leaves alone.
+    key_fog: bool,
     pub changes: u32,
     pub spells: u32,
     /// Blends of ours that something else broke off (a menu or a script changed the weather).
@@ -801,6 +803,7 @@ impl Engine {
             settle_until: None,
             last_clock: None,
             stormy_since: None,
+            key_fog: false,
             changes: 0,
             spells: 0,
             blends_broken: 0,
@@ -932,6 +935,7 @@ impl Engine {
         self.spells += 1;
         if kind == SpellKind::Fair {
             self.current = None;
+            self.key_fog = false;
             self.stormy_since = None;
             let release = self.let_go(l);
             return Act::Fair { release };
@@ -992,6 +996,7 @@ impl Engine {
             self.stormy_since = None;
         }
         self.current = Some(k);
+        self.key_fog = false;
         self.current_end_min = end.max(l.clock_min + 1);
         if snap {
             self.blend = None;
@@ -1047,7 +1052,9 @@ impl Engine {
         let len = self.tuning.spell_minutes(&mut self.rng) as i64;
         self.spell = Some(Spell { kind: SpellKind::StormSystem, start_min: l.clock_min, end_min: l.clock_min + len });
         self.spells += 1;
-        self.change_to(k, l, false)
+        let act = self.change_to(k, l, false);
+        self.key_fog = k == Kind::Fog;
+        act
     }
 
     /// Development: end the spell now; the next is of the other sort (fair <-> unsettled).
@@ -1075,6 +1082,7 @@ impl Engine {
             if l.clock_min < last - CLOCK_BACK_MIN {
                 self.spell = None;
                 self.current = None;
+                self.key_fog = false;
                 self.held = None;
                 self.blend = None;
                 self.stormy_since = None;
@@ -1173,6 +1181,7 @@ impl Engine {
                 // weathers after it come out as they would have without the restart.
                 self.blend = None;
                 self.held = Some(k);
+                self.current = Some(k);
                 self.changes += 1;
                 if is_stormy_stretch(k) {
                     self.stormy_since.get_or_insert(l.clock_min);
@@ -1187,8 +1196,8 @@ impl Engine {
             return act;
         }
 
-        // The sun burns the fog off: fog still hanging about at 10 o'clock is done.
-        if self.current == Some(Kind::Fog) && fog_burns(l.hour) {
+        // The sun burns natural fog off: fog still hanging about at 10 o'clock is done (fog from the storm key is left alone).
+        if self.current == Some(Kind::Fog) && !self.key_fog && fog_burns(l.hour) {
             self.current_end_min = self.current_end_min.min(l.clock_min);
         }
 
@@ -1598,6 +1607,45 @@ mod tests {
             }
             a => panic!("{a:?}"),
         }
+    }
+
+    #[test]
+    fn storm_key_fog_is_left_alone_by_the_burn_off() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 16, Kind::ALL.to_vec());
+        let mut l = look(0, 10_000, false, Holder::Nobody);
+        l.hour = 12;
+        match e.storm_now(&l, Kind::Fog) {
+            Act::Step { to: Kind::Fog, .. } => {}
+            a => panic!("{a:?}"),
+        }
+        let len = e.blend.unwrap().len_ms;
+        l.now_ms = len;
+        l.holder = Holder::Us;
+        assert_eq!(e.tick(&l), Act::Hold(Kind::Fog));
+        let end = e.current_end_min;
+        for hour in 10..=21 {
+            l.now_ms += 1_000;
+            l.clock_min = end - 1;
+            l.hour = hour;
+            assert_eq!(e.tick(&l), Act::Nothing, "key fog burnt off at {hour}:00");
+            assert_eq!(e.current, Some(Kind::Fog));
+        }
+        // Once its own time is up it changes normally, and natural fog burns off again.
+        l.now_ms += 1_000;
+        l.clock_min = end;
+        l.hour = 14;
+        assert!(matches!(e.tick(&l), Act::Step { .. }));
+        assert!(!e.key_fog);
+    }
+
+    #[test]
+    fn snap_with_no_weather_yet_sets_current() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 5, Kind::ALL.to_vec());
+        e.spell = Some(Spell { kind: SpellKind::Mixed, start_min: 0, end_min: 10_000 });
+        e.snap_next();
+        assert_eq!(e.tick(&look(0, 1_000, false, Holder::Nobody)), Act::Hold(Kind::Clouds));
+        assert_eq!(e.current, Some(Kind::Clouds));
+        assert_eq!(e.held, Some(Kind::Clouds));
     }
 
     #[test]
