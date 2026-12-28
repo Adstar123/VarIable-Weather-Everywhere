@@ -144,7 +144,7 @@ Set `dev = 1` to see it working straight away:
   | Key | |
   |---|---|
   | Page Up | The next weather now (starts an unsettled spell if it was fair) |
-  | Page Down | A storm system now (`storm =` sets which weather it starts with) |
+  | Page Down | A storm system now (`storm =` sets which weather it starts with; fog from it isn't burnt off by day) |
   | Home | End the spell now (fair ↔ unsettled) |
   | End | The mod off / on (off = the game's own weather) |
   | Delete | Write a status line to the log |
