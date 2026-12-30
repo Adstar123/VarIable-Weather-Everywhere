@@ -451,6 +451,8 @@ pub struct Tuning {
     pub spell_min: (u64, u64),
     /// Real ms a change blends over (min, max).
     pub blend_ms: (u64, u64),
+    /// Real ms the engine leaves a weather alone that somebody else set (a trainer); 0: takes it back at once.
+    pub manual_ms: u64,
 }
 
 impl Tuning {
@@ -461,6 +463,7 @@ impl Tuning {
             fair_share: fair_share.min(100),
             spell_min,
             blend_ms: if fast { (20_000, 30_000) } else { (45_000, 90_000) },
+            manual_ms: 0,
         }
     }
 
@@ -512,6 +515,7 @@ pub enum Holder {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MissionFlag {
     seen_off: bool,
+    readable: bool,
     on_since: Option<u64>,
     /// On for too long: taken as left on by a script.
     pub stuck: bool,
@@ -542,9 +546,10 @@ pub struct MissionWeather {
 impl MissionWeather {
     /// `holder`: who holds the weather now; `ours`: whether the engine holds one
     /// ([`Engine::holding`]).
+    /// `picked`: the weather was set by hand and no mission is certain ([`Engine::picked`]).
     /// `true`: the mission has the weather (the engine steps aside).
-    pub fn update(&mut self, in_mission: bool, holder: Holder, ours: bool) -> bool {
-        if !in_mission {
+    pub fn update(&mut self, in_mission: bool, holder: Holder, ours: bool, picked: bool) -> bool {
+        if !in_mission || picked {
             self.took = false;
             return false;
         }
@@ -560,11 +565,12 @@ impl MissionWeather {
 }
 
 impl MissionFlag {
-    /// An hour of game time.
-    pub const STUCK_MS: u64 = 60 * 60_000;
+    /// Three hours of game time: longer than any story mission takes.
+    pub const STUCK_MS: u64 = 3 * 60 * 60_000;
 
     /// `on`: the flag now (`None`: it can't be read). `true`: a mission is running.
     pub fn update(&mut self, on: Option<bool>, now_ms: u64) -> bool {
+        self.readable = on.is_some();
         match on {
             None => false,
             Some(false) => {
@@ -580,6 +586,19 @@ impl MissionFlag {
                 !self.stuck
             }
         }
+    }
+
+    /// Whether the flag can currently tell missions apart (readable and already seen off).
+    pub fn usable(&self) -> bool {
+        self.readable && self.seen_off
+    }
+
+    /// Whether a mission runs, `flag` being what [`MissionFlag::update`] just said and
+    /// `controller` whether the story mission controller script is loaded. Free roam loads that
+    /// script too, so it only counts while the flag can't tell (unreadable, or not seen off yet).
+    /// A flag left on for too long says no mission: the script would say there is one for good.
+    pub fn in_mission(&self, flag: bool, controller: bool) -> bool {
+        if self.usable() { flag } else { flag || controller }
     }
 }
 
@@ -599,6 +618,8 @@ pub struct Look {
     pub to: u32,
     pub blend: f32,
     pub holder: Holder,
+    /// The index of the weather held now, whoever holds it (-1: none), where it can be read.
+    pub persist: Option<i32>,
     pub hour: u32,
 }
 
@@ -651,6 +672,8 @@ pub enum Idle {
     Busy,
     /// Waiting a moment after one ended.
     Settling,
+    /// Somebody else (a trainer) set the weather: it stays for a while.
+    Manual,
     /// Switched off (the development key).
     Off,
 }
@@ -697,6 +720,13 @@ pub struct Engine {
     pub forced: Option<Kind>,
     /// The next take-over is at once, not blended (the game just started, or a load ended).
     snap: bool,
+    /// Until when (real ms) a weather somebody else set stays.
+    pub manual_until: Option<u64>,
+    /// A mission has just ended: a weather still held then may be a pick made during it.
+    after_mission: bool,
+    /// Switched back on: take the weather back on the first spell, even if it is fair.
+    taking_over: bool,
+    last_persist: Option<i32>,
 }
 
 /// What carries the weather over a restart of the game (with the weather clock it was on).
@@ -730,7 +760,92 @@ impl Engine {
             blends_broken: 0,
             forced: None,
             snap: false,
+            manual_until: None,
+            after_mission: false,
+            taking_over: false,
+            last_persist: None,
         }
+    }
+
+    /// Whether the weather somebody else holds now is a pick made by hand, going by when it came:
+    /// for "missions" only told by the loaded controller script, which free roam loads too.
+    pub fn picked(&self, holder: Holder, persist: Option<i32>) -> bool {
+        self.on
+            && self.tuning.manual_ms != 0
+            && self.forced.is_none()
+            && holder == Holder::Other
+            && (self.manual_until.is_some()
+                || self.ours()
+                // Still a pick on the frames after the one it came in.
+                || (self.after_mission && self.idle == Idle::Settling)
+                || matches!((self.last_persist, persist), (Some(a), Some(b)) if a != b))
+    }
+
+    /// Whether somebody else has just set and held a weather (not a load, not a mission).
+    fn taken_over(&mut self, l: &Look, before: Option<i32>) -> bool {
+        if l.holder != Holder::Other {
+            return false;
+        }
+        let changed = matches!((before, l.persist), (Some(a), Some(b)) if a != b);
+        if self.blend.is_some() {
+            // Held by somebody else while ours blends in, even if it doesn't show yet.
+            if changed {
+                self.blends_broken += 1;
+                return true;
+            }
+            let broken = self.blends_broken;
+            self.watch_blend(l);
+            return self.blends_broken != broken;
+        }
+        self.held.is_some() || changed
+    }
+
+    /// The time of somebody else's weather. `Some`: what to do this tick, `None`: go on as usual.
+    fn manual(&mut self, l: &Look, before: Option<i32>, snap: bool) -> Option<Act> {
+        let after_mission = std::mem::take(&mut self.after_mission);
+        let len = self.tuning.manual_ms;
+        if len == 0 || self.forced.is_some() {
+            self.manual_until = None;
+            // No waiting: in a fair spell nothing of ours would replace it, so let the game have the weather.
+            let fair = self.spell.is_some_and(|s| s.kind == SpellKind::Fair && l.clock_min < s.end_min);
+            let theirs = l.holder == Holder::Other && l.persist.is_some_and(|p| p >= 0);
+            return (self.forced.is_none() && fair && theirs).then_some(Act::Fair { release: true });
+        }
+        if let Some(until) = self.manual_until {
+            // Handed back (the trainer's own way back to normal, or a load dropped it).
+            if l.persist.is_some_and(|p| p < 0) {
+                self.manual_until = None;
+                return None;
+            }
+            // Another pick starts the time again.
+            let until = if !snap && matches!((before, l.persist), (Some(a), Some(b)) if a != b) { l.now_ms + len } else { until.min(l.now_ms + len) };
+            if l.now_ms < until {
+                self.manual_until = Some(until);
+                self.idle = Idle::Manual;
+                return Some(Act::Nothing);
+            }
+            self.manual_until = None;
+            // In a fair spell nothing of ours would replace it: let the game have the weather.
+            if let Some(s) = self.spell.filter(|s| l.clock_min < s.end_min) {
+                return (s.kind == SpellKind::Fair).then_some(Act::Fair { release: true });
+            }
+            let kind = self.draw_spell_kind(self.spell.map(|s| s.kind));
+            return Some(match self.begin_spell(kind, l, false) {
+                Act::Fair { .. } => Act::Fair { release: true },
+                act => act,
+            });
+        }
+        // During a mission a pick looks like the mission's own weather. What is still held once the
+        // mission is over gets its time then.
+        let left_held = after_mission && l.holder == Holder::Other && l.persist.is_some_and(|p| p >= 0);
+        if !left_held && (snap || !self.taken_over(l, before)) {
+            return None;
+        }
+        self.held = None;
+        self.blend = None;
+        self.manual_until = Some(l.now_ms + len);
+        self.idle = Idle::Manual;
+        Some(Act::Nothing)
     }
 
     /// The next take-over of the weather is at once (the game just started).
@@ -934,9 +1049,12 @@ impl Engine {
     /// Switches the engine off (it lets go) or on again.
     pub fn set_on(&mut self, on: bool, l: &Look) -> Act {
         self.on = on;
+        self.manual_until = None;
+        self.key_takes_over();
         if on {
             self.idle = Idle::Running;
             self.spell = None; // a fresh spell at the next tick
+            self.taking_over = true;
             Act::Nothing
         } else {
             self.idle = Idle::Off;
@@ -944,12 +1062,26 @@ impl Engine {
         }
     }
 
+    /// A key wants the weather now: no more waiting after a mission, and what the mission left
+    /// behind is no pick. `true` if something was still held from it.
+    fn key_takes_over(&mut self) -> bool {
+        self.settle_until = None;
+        self.taking_over = false;
+        if matches!(self.idle, Idle::Busy | Idle::Settling) {
+            self.idle = Idle::Running;
+            self.after_mission = false;
+            return true;
+        }
+        std::mem::take(&mut self.after_mission)
+    }
+
     /// Development: the next weather now (an unsettled spell starts if it was fair).
     pub fn next_now(&mut self, l: &Look) -> Act {
         if !self.on || l.busy || l.quiet {
             return Act::Nothing;
         }
-        self.settle_until = None;
+        self.key_takes_over();
+        self.manual_until = None;
         match self.spell {
             Some(s) if s.kind != SpellKind::Fair => {
                 let from = self.current.unwrap_or(Kind::Clouds);
@@ -968,8 +1100,9 @@ impl Engine {
         if !self.on || l.busy || l.quiet || !self.available.contains(&k) {
             return Act::Nothing;
         }
-        self.settle_until = None;
+        self.key_takes_over();
         let len = self.tuning.spell_minutes(&mut self.rng) as i64;
+        self.manual_until = None;
         self.spell = Some(Spell { kind: SpellKind::StormSystem, start_min: l.clock_min, end_min: l.clock_min + len });
         self.spells += 1;
         self.change_to(k, l, false)
@@ -986,11 +1119,18 @@ impl Engine {
             }
             _ => SpellKind::Fair,
         };
-        self.begin_spell(kind, l, false)
+        let reenabled = self.taking_over;
+        let left = (self.key_takes_over() || reenabled) && l.holder == Holder::Other;
+        let manual = self.manual_until.take().is_some() || left;
+        match self.begin_spell(kind, l, false) {
+            Act::Fair { release } => Act::Fair { release: release || manual },
+            act => act,
+        }
     }
 
     /// One tick.
     pub fn tick(&mut self, l: &Look) -> Act {
+        let before = std::mem::replace(&mut self.last_persist, l.persist);
         if !self.on {
             self.idle = Idle::Off;
             return Act::Nothing;
@@ -1003,6 +1143,7 @@ impl Engine {
                 self.held = None;
                 self.blend = None;
                 self.stormy_since = None;
+                self.taking_over = false;
             }
         }
         self.last_clock = Some(l.clock_min);
@@ -1010,11 +1151,14 @@ impl Engine {
         if l.busy {
             self.idle = Idle::Busy;
             self.settle_until = None;
+            self.manual_until = None;
+            self.taking_over = false;
             return if self.let_go(l) { Act::Release } else { Act::Nothing };
         }
         if self.idle == Idle::Busy {
             self.idle = Idle::Settling;
             self.settle_until = Some(l.now_ms + SETTLE_MS);
+            self.after_mission = true;
         }
         if let Some(until) = self.settle_until {
             if l.now_ms < until {
@@ -1030,6 +1174,10 @@ impl Engine {
         }
         self.idle = Idle::Running;
         let snap = std::mem::take(&mut self.snap);
+        let taking_over = std::mem::take(&mut self.taking_over);
+        if let Some(act) = self.manual(l, before, snap) {
+            return act;
+        }
 
         // A forced weather: blend to it once (quickly), then keep holding it.
         if let Some(k) = self.forced {
@@ -1066,7 +1214,10 @@ impl Engine {
             Some(s) if l.clock_min < s.end_min => s,
             prev => {
                 let kind = self.draw_spell_kind(prev.map(|s| s.kind));
-                return self.begin_spell(kind, l, snap);
+                return match self.begin_spell(kind, l, snap) {
+                    Act::Fair { release } => Act::Fair { release: release || (taking_over && l.holder == Holder::Other) },
+                    act => act,
+                };
             }
         };
         if spell.kind == SpellKind::Fair {
@@ -1189,7 +1340,7 @@ mod tests {
     }
 
     fn look(now: u64, min: i64, busy: bool, holder: Holder) -> Look {
-        Look { now_ms: now, clock_min: min, busy, quiet: false, from: hash::SUNNY, to: hash::SUNNY, blend: 0.0, holder, hour: 12 }
+        Look { now_ms: now, clock_min: min, busy, quiet: false, from: hash::SUNNY, to: hash::SUNNY, blend: 0.0, holder, persist: None, hour: 12 }
     }
 
     #[test]
@@ -1485,6 +1636,291 @@ mod tests {
         }
     }
 
+    const PAUSE: u64 = 15 * 60_000;
+
+    /// An engine that leaves a trainer's weather alone, holding its own weather, and when.
+    fn holding() -> (Engine, Kind, u64) {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        e.tuning.manual_ms = PAUSE;
+        e.tick(&at(0, 0, Holder::Nobody, -1));
+        let len = e.blend.unwrap().len_ms;
+        let k = match e.tick(&at(len, 1, Holder::Nobody, -1)) {
+            Act::Hold(k) => k,
+            a => panic!("{a:?}"),
+        };
+        assert_eq!(e.tick(&at(len + 10, 1, Holder::Us, 7)), Act::Nothing);
+        (e, k, len + 20)
+    }
+
+    fn at(now: u64, min: i64, holder: Holder, persist: i32) -> Look {
+        Look { persist: Some(persist), ..look(now, min, false, holder) }
+    }
+
+    #[test]
+    fn a_trainers_weather_stays_its_time_then_ours_comes_back() {
+        let (mut e, k, t) = holding();
+        for s in 0..900 {
+            assert_eq!(e.tick(&at(t + s * 1000, 2, Holder::Other, 3)), Act::Nothing, "{s}");
+            assert_eq!(e.idle, Idle::Manual);
+        }
+        assert!(matches!(e.tick(&at(t + PAUSE, 3, Holder::Other, 3)), Act::Step { to, t, .. } if to == k && t == 0.0));
+        assert_eq!(e.idle, Idle::Running);
+        // The trainer's hold stays readable while ours blends in: that is not a new pick.
+        assert!(matches!(e.tick(&Look { persist: Some(3), ..heading(t + PAUSE + 1000, 3, k) }), Act::Step { .. }));
+    }
+
+    #[test]
+    fn another_pick_starts_the_time_again_and_handing_back_ends_it() {
+        let (mut e, _, t) = holding();
+        e.tick(&at(t, 2, Holder::Other, 3));
+        assert_eq!(e.tick(&at(t + PAUSE - 1000, 2, Holder::Other, 5)), Act::Nothing);
+        assert_eq!(e.tick(&at(t + PAUSE + 1000, 2, Holder::Other, 5)), Act::Nothing);
+        assert!(matches!(e.tick(&at(t + PAUSE + 2000, 2, Holder::Nobody, -1)), Act::Step { .. }));
+    }
+
+    #[test]
+    fn a_pick_during_our_blend_or_a_fair_spell_counts() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        e.tuning.manual_ms = PAUSE;
+        let k = match e.tick(&at(0, 0, Holder::Nobody, -1)) {
+            Act::Step { to, .. } => to,
+            a => panic!("{a:?}"),
+        };
+        e.tick(&Look { persist: Some(-1), holder: Holder::Nobody, ..heading(1000, 0, k) });
+        assert_eq!(e.tick(&at(2000, 0, Holder::Other, 3)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Manual);
+
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 100, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        e.tuning.manual_ms = PAUSE;
+        e.tick(&at(0, 0, Holder::Nobody, -1));
+        assert_eq!(e.tick(&at(1000, 1, Holder::Other, 3)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Manual);
+        // The spell runs out meanwhile: still nothing. Then the trainer's weather is let go of.
+        assert_eq!(e.tick(&at(2000, 5000, Holder::Other, 3)), Act::Nothing);
+        assert_eq!(e.tick(&at(1000 + PAUSE, 5001, Holder::Other, 3)), Act::Fair { release: true });
+        assert_eq!(e.tick(&at(2000 + PAUSE, 5002, Holder::Other, 3)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Running);
+    }
+
+    #[test]
+    fn a_mission_or_a_load_is_no_pick_and_the_keys_end_the_time() {
+        let (mut e, _, t) = holding();
+        e.tick(&Look { quiet: true, ..at(t, 2, Holder::Nobody, -1) });
+        assert!(matches!(e.tick(&at(t + 10, 2, Holder::Other, 4)), Act::Hold(_)));
+        let (mut e, _, t) = holding();
+        e.tick(&at(t, 2, Holder::Other, 3));
+        e.tick(&Look { busy: true, ..at(t + 10, 2, Holder::Other, 9) });
+        assert_eq!(e.manual_until, None);
+        e.tick(&at(t + 20, 2, Holder::Other, 9));
+        // Let go of with the mission: ours comes back.
+        assert!(matches!(e.tick(&at(t + 20 + SETTLE_MS, 3, Holder::Nobody, -1)), Act::Step { .. }));
+        let (mut e, _, t) = holding();
+        e.tick(&at(t, 2, Holder::Other, 3));
+        assert_eq!(e.new_spell_now(&at(t + 10, 2, Holder::Other, 3)), Act::Fair { release: true });
+        assert_eq!(e.tick(&at(t + 20, 2, Holder::Nobody, -1)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Running);
+    }
+
+    /// The mission checks of the runtime. The controller script is always loaded, as in the game.
+    #[derive(Default)]
+    struct Checks {
+        weather: MissionWeather,
+        flag: MissionFlag,
+    }
+
+    /// One frame as the runtime runs it: who holds the weather, the mission check, the tick.
+    /// `on`: the game's mission flag (`None`: it can't be read, so only the script counts).
+    fn frame(e: &mut Engine, m: &mut Checks, on: Option<bool>, l: Look) -> (bool, Act) {
+        let (busy, l) = check(e, m, on, l);
+        (busy, e.tick(&l))
+    }
+
+    /// The part of a frame before the keys and the tick.
+    fn check(e: &Engine, m: &mut Checks, on: Option<bool>, l: Look) -> (bool, Look) {
+        let flag = m.flag.update(on, l.now_ms);
+        let picked = !flag && e.picked(l.holder, l.persist);
+        let busy = m.weather.update(m.flag.in_mission(flag, true), l.holder, e.holding(), picked);
+        (busy, Look { busy, ..l })
+    }
+
+    /// Our weather held, then a story mission that sets its own (index 9) until `t`.
+    fn after_a_mission(manual_ms: u64) -> (Engine, Checks, u64) {
+        let (mut e, _, t) = holding();
+        e.tuning.manual_ms = manual_ms;
+        let mut m = Checks::default();
+        assert!(!frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Us, 7)).0);
+        for s in 1..100 {
+            assert!(frame(&mut e, &mut m, Some(true), at(t + s * 1000, 2, Holder::Other, 9)).0);
+            assert_eq!(e.idle, Idle::Busy);
+        }
+        (e, m, t + 100_000)
+    }
+
+    #[test]
+    fn a_missions_end_frees_the_weather_with_the_controller_still_loaded() {
+        // It clears its weather: ours is back after the wait.
+        for manual in [PAUSE, 0] {
+            let (mut e, mut m, t) = after_a_mission(manual);
+            assert_eq!(frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Nobody, -1)), (false, Act::Nothing));
+            assert_eq!(e.idle, Idle::Settling);
+            assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + SETTLE_MS, 3, Holder::Nobody, -1)), (false, Act::Step { .. })));
+        }
+        // It leaves its weather held: that gets the trainer's time, or none with 0 minutes.
+        let (mut e, mut m, t) = after_a_mission(PAUSE);
+        frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 9));
+        for s in 0..900 {
+            assert_eq!(frame(&mut e, &mut m, Some(false), at(t + SETTLE_MS + s * 1000, 3, Holder::Other, 9)), (false, Act::Nothing));
+            assert_eq!(e.idle, Idle::Manual);
+        }
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + SETTLE_MS + PAUSE, 4, Holder::Other, 9)), (false, Act::Step { .. })));
+        let (mut e, mut m, t) = after_a_mission(0);
+        frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 9));
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + SETTLE_MS, 3, Holder::Other, 9)), (false, Act::Step { .. })));
+    }
+
+    #[test]
+    fn free_roam_never_counts_as_a_mission_once_the_flag_was_off() {
+        // 0 minutes: a pick is taken back at once.
+        let (mut e, _, t) = holding();
+        e.tuning.manual_ms = 0;
+        let mut m = Checks::default();
+        frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Us, 7));
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + 10, 2, Holder::Other, 3)), (false, Act::Step { .. })));
+        // The trainer clears the weather.
+        let (mut e, _, t) = holding();
+        let mut m = Checks::default();
+        frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Us, 7));
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + 10, 2, Holder::Nobody, -1)), (false, Act::Step { .. })));
+        // One weather forced all the time.
+        let (mut e, _, t) = holding();
+        e.forced = Some(Kind::Thunder);
+        let mut m = Checks::default();
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 3)), (false, Act::Step { to: Kind::Thunder, .. })));
+        // Switched off, another weather picked, switched on again.
+        let (mut e, _, t) = holding();
+        let mut m = Checks::default();
+        e.set_on(false, &at(t, 2, Holder::Us, 7));
+        for s in 0..5 {
+            assert!(!frame(&mut e, &mut m, Some(false), at(t + s, 2, Holder::Other, 3)).0);
+        }
+        e.set_on(true, &at(t + 10, 2, Holder::Other, 3));
+        assert!(matches!(frame(&mut e, &mut m, Some(false), at(t + 10, 2, Holder::Other, 3)), (false, Act::Step { .. })));
+        assert_eq!(e.idle, Idle::Running);
+    }
+
+    #[test]
+    fn a_pick_after_busy_lasts_without_the_flag_too() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        e.tuning.manual_ms = PAUSE;
+        let mut m = Checks::default();
+        for s in 0..5 {
+            assert!(frame(&mut e, &mut m, None, at(s, 0, Holder::Other, 9)).0);
+        }
+        let end = 10 + SETTLE_MS + PAUSE;
+        for now in (10..end).step_by(1000) {
+            assert_eq!(frame(&mut e, &mut m, None, at(now, 1, Holder::Other, 26)), (false, Act::Nothing), "{now}");
+            assert_eq!(e.idle, if now < 10 + SETTLE_MS { Idle::Settling } else { Idle::Manual }, "{now}");
+        }
+        assert!(matches!(frame(&mut e, &mut m, None, at(end, 2, Holder::Other, 26)), (false, Act::Step { .. })));
+    }
+
+    #[test]
+    fn a_key_right_after_a_mission_is_not_cancelled() {
+        type Key = fn(&mut Engine, &Look) -> Act;
+        let keys: [Key; 3] = [Engine::next_now, |e, l| e.storm_now(l, Kind::Thunder), Engine::new_spell_now];
+        // In the very frame the mission ends, and while waiting after it.
+        for wait in [0, 5_000] {
+            for (i, key) in keys.iter().enumerate() {
+                let (mut e, mut m, t) = after_a_mission(PAUSE);
+                if wait > 0 {
+                    frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 9));
+                    assert_eq!(e.idle, Idle::Settling);
+                }
+                let (_, l) = check(&e, &mut m, Some(false), at(t + wait, 2, Holder::Other, 9));
+                let said = key(&mut e, &l);
+                let act = e.tick(&l);
+                assert_eq!(e.idle, Idle::Running, "{i}");
+                assert_eq!(e.manual_until, None, "{i}");
+                match said {
+                    Act::Step { to, .. } => assert!(matches!(act, Act::Step { to: now, .. } if now == to), "{i} {act:?}"),
+                    a => assert_eq!((a, act), (Act::Fair { release: true }, Act::Nothing), "{i}"),
+                }
+            }
+            // Off and on again.
+            let (mut e, mut m, t) = after_a_mission(PAUSE);
+            if wait > 0 {
+                frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 9));
+            }
+            let (_, l) = check(&e, &mut m, Some(false), at(t + wait, 2, Holder::Other, 9));
+            e.set_on(false, &l);
+            e.set_on(true, &l);
+            assert!(matches!(e.tick(&l), Act::Step { .. }));
+            assert_eq!(e.idle, Idle::Running);
+        }
+    }
+
+    #[test]
+    fn a_pick_with_only_the_controller_script_loaded_gets_its_time() {
+        for fair in [0, 100] {
+            let mut e = Engine::new(Tuning::new(Variance::High, true, fair, (2880, 2880), false), 3, Kind::ALL.to_vec());
+            let mut m = Checks::default();
+            e.tuning.manual_ms = PAUSE;
+            if let (_, Act::Step { to, .. }) = frame(&mut e, &mut m, None, at(0, 0, Holder::Nobody, -1)) {
+                // Ours blending in, seen by the game.
+                frame(&mut e, &mut m, None, Look { persist: Some(-1), holder: Holder::Nobody, ..heading(500, 0, to) });
+            }
+            for s in 0..900 {
+                assert_eq!(frame(&mut e, &mut m, None, at(1000 + s * 1000, 1, Holder::Other, 26)), (false, Act::Nothing), "{fair} {s}");
+                assert_eq!(e.idle, Idle::Manual);
+            }
+            let (busy, act) = frame(&mut e, &mut m, None, at(1000 + PAUSE, 2, Holder::Other, 26));
+            assert!(!busy && if fair == 100 { act == Act::Fair { release: true } } else { matches!(act, Act::Step { .. }) }, "{act:?}");
+            if let Act::Step { to, .. } = act {
+                // The old hold is still readable while ours blends in: the blend goes on.
+                let l = Look { persist: Some(26), ..heading(2000 + PAUSE, 2, to) };
+                assert!(matches!(frame(&mut e, &mut m, None, l), (false, Act::Step { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn a_certain_mission_or_a_weather_from_before_is_no_pick() {
+        // The game's own flag: the mission has its weather, also during a pick's time.
+        let (mut e, _, t) = holding();
+        let mut m = Checks::default();
+        assert!(!frame(&mut e, &mut m, Some(false), at(t, 2, Holder::Other, 3)).0);
+        assert!(frame(&mut e, &mut m, Some(true), at(t + 10, 2, Holder::Other, 3)).0);
+        assert_eq!(e.idle, Idle::Busy);
+        // Held before the mod looked for the first time: left to the mission as before.
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 0, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        let mut m = Checks::default();
+        e.tuning.manual_ms = PAUSE;
+        assert!(frame(&mut e, &mut m, None, at(0, 0, Holder::Other, 9)).0);
+        assert!(frame(&mut e, &mut m, None, at(10, 0, Holder::Other, 9)).0);
+        // A pick after that counts.
+        assert!(!frame(&mut e, &mut m, None, at(20, 0, Holder::Other, 26)).0);
+    }
+
+    #[test]
+    fn a_pick_during_a_mission_gets_its_time_after_it() {
+        for fair in [0, 100] {
+            let mut e = Engine::new(Tuning::new(Variance::High, true, fair, (2880, 2880), false), 3, Kind::ALL.to_vec());
+            e.tuning.manual_ms = PAUSE;
+            e.tick(&at(0, 0, Holder::Nobody, -1));
+            e.tick(&Look { busy: true, ..at(1000, 0, Holder::Other, 9) });
+            assert_eq!(e.tick(&at(2000, 0, Holder::Other, 9)), Act::Nothing);
+            // A fade right after the mission doesn't lose it.
+            let start = 2000 + SETTLE_MS + 1000;
+            assert_eq!(e.tick(&Look { quiet: true, ..at(start - 500, 0, Holder::Other, 9) }), Act::Nothing);
+            for s in 0..900 {
+                assert_eq!(e.tick(&at(start + s * 1000, 1, Holder::Other, 9)), Act::Nothing, "{fair} {s}");
+                assert_eq!(e.idle, Idle::Manual);
+            }
+            let after = e.tick(&at(start + PAUSE, 2, Holder::Other, 9));
+            assert!(if fair == 100 { after == Act::Fair { release: true } } else { matches!(after, Act::Step { .. }) }, "{after:?}");
+        }
+    }
+
     /// Look of a game heading to (or showing) `k`, as during our blend to it.
     fn heading(now: u64, min: i64, k: Kind) -> Look {
         Look { from: k.hash(), to: k.hash(), blend: 0.02, ..look(now, min, false, Holder::Other) }
@@ -1726,6 +2162,35 @@ mod tests {
         assert_eq!(f.tick(&look(0, 101, false, Holder::Nobody)), Act::Nothing);
     }
 
+    /// A pick that lands while ours blends in, before the weather shown moves off our target.
+    #[test]
+    fn a_pick_late_in_our_blend_is_not_held_over() {
+        let (mut e, _, t) = holding();
+        let k = e.available.iter().copied().find(|&k| Some(k) != e.current).unwrap();
+        let act = e.storm_now(&at(t, 2, Holder::Us, 7), k);
+        let Act::Step { to, len_ms, .. } = act else { panic!("{act:?}") };
+        let on_target = |ms: u64, holder: Holder, persist: i32| Look { to: to.hash(), ..at(ms, 2, holder, persist) };
+        e.tick(&on_target(t + 10, Holder::Nobody, -1));
+        assert_eq!(e.tick(&on_target(t + len_ms - 10, Holder::Other, 9)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Manual);
+        assert_eq!(e.tick(&on_target(t + len_ms + 10, Holder::Other, 9)), Act::Nothing);
+    }
+
+    #[test]
+    fn with_no_minutes_a_fair_spell_lets_a_pick_go_at_once() {
+        let (mut e, _, t) = holding();
+        e.spell = Some(Spell { kind: SpellKind::Fair, start_min: 0, end_min: 100_000 });
+        e.held = None;
+        assert_eq!(e.tick(&at(t, 2, Holder::Nobody, -1)), Act::Nothing);
+        assert_eq!(e.tick(&at(t + 1_000, 2, Holder::Other, 9)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Manual);
+        // Turned down to 0 while it waits.
+        e.tuning.manual_ms = 0;
+        assert_eq!(e.tick(&at(t + 2_000, 2, Holder::Other, 9)), Act::Fair { release: true });
+        assert_eq!(e.tick(&at(t + 2_020, 2, Holder::Nobody, -1)), Act::Nothing);
+        assert_eq!(e.tick(&at(t + 3_000, 2, Holder::Other, 4)), Act::Fair { release: true });
+    }
+
     #[test]
     fn the_mission_flag_counts_once_it_has_been_seen_off() {
         let mut f = MissionFlag::default();
@@ -1738,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mission_flag_left_on_for_an_hour_stops_counting_until_it_goes_off() {
+    fn a_mission_flag_left_on_for_hours_stops_counting_until_it_goes_off() {
         let mut f = MissionFlag::default();
         f.update(Some(false), 0);
         assert!(f.update(Some(true), 10));
@@ -1755,26 +2220,26 @@ mod tests {
     #[test]
     fn a_mission_that_leaves_the_weather_alone_does_not_stop_the_spells() {
         let mut m = MissionWeather::default();
-        assert!(!m.update(false, Holder::Other, true));
+        assert!(!m.update(false, Holder::Other, true, false));
         // A side job: the mission controller runs, the engine's hold stays.
-        assert!(!m.update(true, Holder::Us, true));
+        assert!(!m.update(true, Holder::Us, true, false));
         // In a fair spell nothing is held: the cycle running is the engine's own choice.
-        assert!(!m.update(true, Holder::Nobody, false));
+        assert!(!m.update(true, Holder::Nobody, false, false));
     }
 
     #[test]
     fn a_mission_that_sets_or_clears_the_weather_keeps_it_until_it_ends() {
         let mut m = MissionWeather::default();
-        assert!(m.update(true, Holder::Other, true));
+        assert!(m.update(true, Holder::Other, true, false));
         // The engine let go meanwhile: still the mission's.
-        assert!(m.update(true, Holder::Nobody, false));
-        assert!(m.update(true, Holder::Us, false));
-        assert!(!m.update(false, Holder::Other, false));
-        assert!(!m.update(true, Holder::Us, true));
+        assert!(m.update(true, Holder::Nobody, false, false));
+        assert!(m.update(true, Holder::Us, false, false));
+        assert!(!m.update(false, Holder::Other, false, false));
+        assert!(!m.update(true, Holder::Us, true, false));
         // Clearing the engine's hold counts too.
-        assert!(m.update(true, Holder::Nobody, true));
+        assert!(m.update(true, Holder::Nobody, true, false));
         let mut u = MissionWeather::default();
-        assert!(u.update(true, Holder::Unknown, true));
+        assert!(u.update(true, Holder::Unknown, true, false));
     }
 
     #[test]
@@ -1784,12 +2249,55 @@ mod tests {
         assert!(matches!(e.tick(&look(0, 0, false, Holder::Nobody)), Act::Step { .. }));
         assert!(!e.holding());
         let mut m = MissionWeather::default();
-        assert!(!m.update(true, Holder::Nobody, e.holding()));
+        assert!(!m.update(true, Holder::Nobody, e.holding(), false));
         // Once held, a mission clearing the hold does count.
         let len = e.blend.unwrap().len_ms;
         assert!(matches!(e.tick(&look(len, 1, false, Holder::Nobody)), Act::Hold(_)));
         assert!(e.holding());
-        assert!(m.update(true, Holder::Nobody, e.holding()));
+        assert!(m.update(true, Holder::Nobody, e.holding(), false));
+    }
+
+    #[test]
+    fn reenabling_into_a_fair_spell_releases_a_trainer_hold() {
+        let mut e = Engine::new(Tuning::new(Variance::High, true, 100, (2880, 2880), false), 3, Kind::ALL.to_vec());
+        e.tuning.manual_ms = PAUSE;
+        let mut m = Checks::default();
+        frame(&mut e, &mut m, Some(false), at(0, 0, Holder::Nobody, -1));
+        e.set_on(false, &at(10, 0, Holder::Nobody, -1));
+        for s in 0..5 {
+            assert!(!frame(&mut e, &mut m, Some(false), at(20 + s, 0, Holder::Other, 3)).0);
+        }
+        // Re-enabling into a fair spell takes the weather back right away instead of leaving the
+        // trainer's hold until the fair spell ends.
+        e.set_on(true, &at(30, 0, Holder::Other, 3));
+        assert_eq!(frame(&mut e, &mut m, Some(false), at(30, 0, Holder::Other, 3)), (false, Act::Fair { release: true }));
+        assert_eq!(e.idle, Idle::Running);
+        assert_eq!(e.manual_until, None);
+
+        // Surviving a fade/load before the first non-quiet tick after re-enabling.
+        e.set_on(false, &at(40, 0, Holder::Nobody, -1));
+        frame(&mut e, &mut m, Some(false), at(50, 0, Holder::Other, 4));
+        e.set_on(true, &at(60, 0, Holder::Other, 4));
+        assert_eq!(e.tick(&Look { quiet: true, ..at(60, 0, Holder::Other, 4) }), Act::Nothing);
+        assert_eq!(e.tick(&at(70, 0, Holder::Other, 4)), Act::Fair { release: true });
+
+        // Home pressed on the same frame as re-enabling still releases the hold when starting Fair.
+        e.set_on(false, &at(72, 0, Holder::Nobody, -1));
+        frame(&mut e, &mut m, Some(false), at(74, 0, Holder::Other, 4));
+        e.set_on(true, &at(76, 0, Holder::Other, 4));
+        assert_eq!(e.new_spell_now(&at(76, 0, Holder::Other, 4)), Act::Fair { release: true });
+        assert_eq!(e.tick(&at(76, 0, Holder::Other, 4)), Act::Nothing);
+
+        // A mission right after re-enabling clears taking_over so leftover mission weather still
+        // gets its settle/manual window.
+        e.set_on(false, &at(80, 0, Holder::Nobody, -1));
+        frame(&mut e, &mut m, Some(false), at(90, 0, Holder::Other, 5));
+        e.set_on(true, &at(100, 0, Holder::Other, 5));
+        assert_eq!(e.tick(&Look { busy: true, ..at(100, 0, Holder::Other, 5) }), Act::Nothing);
+        assert_eq!(e.tick(&at(110, 0, Holder::Other, 5)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Settling);
+        assert_eq!(e.tick(&at(110 + SETTLE_MS, 0, Holder::Other, 5)), Act::Nothing);
+        assert_eq!(e.idle, Idle::Manual);
     }
 
     #[test]

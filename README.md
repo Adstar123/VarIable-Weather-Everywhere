@@ -37,9 +37,9 @@ This mod fixes that, without making you play further into the story. The weather
   because the precipitation presets they point at are dry. The mod gives each of them the game's
   own rainy preset of its kind (drizzle, rain, shower, thunderstorm, hurricane), so rain weather
   rains, the game's own rain in fair spells included (`rain_fix`).
-* **Missions are left alone.** When a mission sets its own weather, the mod hands the weather
+* **Missions and trainers are left alone.** When a mission sets its own weather, the mod hands the weather
   back so the mission plays with it, and takes over again about 20 seconds after the mission
-  ends. Side jobs that leave the weather alone keep the mod's weather. Loading screens, fades and character switches pause it without undoing anything.
+  ends (any weather left held after a mission stays for `manual_minutes`). Side jobs that leave the weather alone keep the mod's weather. Weather set by hand in a trainer stays for 15 real minutes of play (`manual_minutes`), then the spells carry on; another pick restarts the timer, and a trainer option that keeps forcing its weather keeps it. Loading screens, fades and character switches pause it without undoing anything.
 
 The game's weather drifts across the map: after a change, the new clouds and rain form nearby and
 roll over you within a couple of real minutes, so each weather lasts long enough for its clouds
@@ -108,9 +108,9 @@ This needs a PengVIn with native mods.
    `VarIableWeather.ini`) into your mods folder.
 2. Turn the mod on in **PengVIn Launcher → Mods** (new mods start off), then start the game.
 
-The settings are in the `VarIableWeather.ini` in that folder. The log is in `.pengvin/logs/` in the
-mods folder, and `VarIableWeather.state` in `.pengvin/data/`, so it stays when you replace the mod's
-folder. The development keys show what they did instead of a beep.
+The settings are in `VarIableWeather.ini` and can also be changed live in **Pause → Settings → PengVIn → Mods**. The hotkeys are registered with **Settings → Hotkeys** (rebindable, always active, and each one shows a toast saying what it did or why it could not). The log is in `.pengvin/logs/` in the
+mods folder, and `VarIableWeather.state` in `.pengvin/data/<mod-id>/`, so it stays when you replace the mod's
+folder.
 
 ## Settings (`VarIableWeather.ini`)
 
@@ -119,6 +119,7 @@ folder. The development keys show what they did instead of a beep.
 | `enabled` | `1` | `0` turns the whole mod off. |
 | `fair_share` | `40` | Percent of the time in fair spells (the game's own weather for your chapter). |
 | `spell_minutes_min` / `spell_minutes_max` | `10` / `90` | How long a spell lasts, in real minutes of play. |
+| `manual_minutes` | `15` | Real minutes of play a weather set by hand (in a trainer) stays before the spells go on (`0` to `120`; `0` takes it back at once). |
 | `variance` | `high` | How restless unsettled spells are: `low` (each weather lasts 6–16 minutes, few storm systems), `medium` (5–14), `high` (4–12, storm systems often), `extreme` (3–8, storm systems half the time). |
 | `hurricanes` | `1` | A rare hurricane in storm systems. |
 | `rain_fix` | `1` | Rain weathers whose precipitation preset is dry get the game's own rainy one, so the rain falls. Missions that set their own weather keep the game's presets. |
@@ -191,11 +192,7 @@ whenever a save, a checkpoint or a mission sets them, and run at different speed
 day. A fair spell lets go and,
 with `SET_SEASON_AND_CYCLE` (the command the game's own season script uses), keeps the game on the
 season of the chapter the save has reached (from the game's story flags, read with the read-only
-`IS_STORY_FLAG_SET`), as the game's own season script would. Missions are recognised by the
-mission controller module being loaded: the game runs few script threads, and the controller is
-one of the modules a thread links (found as VIper finds it). The game's mission flag
-(`GET_MISSION_FLAG`, what `SET_MISSION_FLAG` sets) counts too, once it has been seen off in the
-session and for no more than an hour on end, since only scripts clear it. The mod steps aside
+`IS_STORY_FLAG_SET`), as the game's own season script would. Missions are recognised by the game's mission flag byte (what `SET_MISSION_FLAG` writes, read directly and guarded by a three-hour stuck limit since only scripts clear it) once it has been seen off in the session, falling back to the mission controller module being loaded until the flag can tell. The mod steps aside
 only once the mission sets its own weather (or clears the mod's), until the mission ends.
 
 Every call into the game is wrapped in structured exception handling (`src/guard.c`), or under

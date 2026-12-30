@@ -32,6 +32,7 @@ fn main() {
             to: hash::SUNNY,
             blend: 0.0,
             holder,
+            persist: None,
             hour: ((min / 60) % 24) as u32,
         };
         e.tick(&l);
