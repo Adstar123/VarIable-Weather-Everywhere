@@ -68,6 +68,7 @@ fn main() {
         &game::SCRIPT_THREADS_READ,
         &game::SEASON_TABLE_READ,
         &game::RAIN_WRITE,
+        &game::MISSION_FLAG_SET,
     ] {
         let ok = game::verify(&img, s);
         all &= ok;
@@ -87,7 +88,8 @@ fn main() {
     println!("  season count    {} [0x0ab46540 from the code]", rel(sc));
     println!("  season table    {} [0x0ab46538 from the code]", rel(st));
     println!("  rain at camera  {} [0x0ab46204, LarpCity #5574]", rel(eng.rain));
-    let expect = [(wc, 0x0AB4_5E80), (wt, 0x0AB4_5EB8), (eng.persist, 0x0AB4_61CC), (tc, 0x09DF_7860), (tt, 0x09DF_7858), (sc, 0x0AB4_6540), (st, 0x0AB4_6538), (eng.rain, 0x0AB4_6204)];
+    println!("  mission flag    {} [0x09e40e38 from the code]", rel(eng.mission_flag));
+    let expect = [(wc, 0x0AB4_5E80), (wt, 0x0AB4_5EB8), (eng.persist, 0x0AB4_61CC), (tc, 0x09DF_7860), (tt, 0x09DF_7858), (sc, 0x0AB4_6540), (st, 0x0AB4_6538), (eng.rain, 0x0AB4_6204), (eng.mission_flag, 0x09E4_0E38)];
     for (got, want) in expect {
         all &= got.map(|a| a - base) == Some(want);
     }

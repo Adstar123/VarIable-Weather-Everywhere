@@ -11,6 +11,8 @@ pub struct Config {
     /// Real minutes of play a spell lasts (min, max).
     pub spell_minutes_min: u64,
     pub spell_minutes_max: u64,
+    /// Real minutes a weather set by hand (a trainer) stays before the mod goes on; 0: not at all.
+    pub manual_minutes: u64,
     pub variance: Variance,
     pub hurricanes: bool,
     /// Rainy weathers whose precipitation preset is dry get the game's own rainy one.
@@ -40,6 +42,7 @@ impl Default for Config {
             fair_share: 40,
             spell_minutes_min: 10,
             spell_minutes_max: 90,
+            manual_minutes: 15,
             variance: Variance::High,
             hurricanes: true,
             rain_fix: true,
@@ -79,6 +82,10 @@ fair_share = 40
 ; How long a spell lasts, in real minutes of play.
 spell_minutes_min = 10
 spell_minutes_max = 90
+
+; Real minutes of play a weather set by hand (in a trainer) stays before the spells go on, 0 to 120. 0 = the
+; mod takes the weather back at once. A trainer that keeps putting its weather back keeps it.
+manual_minutes = 15
 
 ; How restless the unsettled spells are (the game's weather drifts in over the map, so a storm
 ; takes a couple of real minutes to roll over you):
@@ -191,6 +198,7 @@ pub fn parse(text: &str, problems: &mut Vec<String>) -> Config {
             // Before 0.2: in-game hours, about two real minutes each on the mod's clock now.
             "spell_hours_min" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_minutes_min = (h * 2).min(600)).is_some(),
             "spell_hours_max" => v.parse::<u64>().ok().filter(|&h| (1..=240).contains(&h)).map(|h| c.spell_minutes_max = (h * 2).min(600)).is_some(),
+            "manual_minutes" => v.parse::<u64>().ok().filter(|&m| m <= 120).map(|m| c.manual_minutes = m).is_some(),
             "variance" => Variance::parse(v).map(|x| c.variance = x).is_some(),
             "hurricanes" => flag(v).map(|b| c.hurricanes = b).is_some(),
             "rain_fix" => flag(v).map(|b| c.rain_fix = b).is_some(),
@@ -280,6 +288,19 @@ mod tests {
         let mut p = Vec::new();
         let c = parse("spell_hours_min = 4\nspell_hours_max = 48\n", &mut p);
         assert_eq!((c.spell_minutes_min, c.spell_minutes_max, p.len()), (8, 96, 0));
+    }
+
+    #[test]
+    fn the_trainer_minutes_are_read() {
+        let read = |v: &str| {
+            let mut p = Vec::new();
+            (parse(&format!("manual_minutes = {v}\n"), &mut p).manual_minutes, p.len())
+        };
+        assert_eq!(read("0"), (0, 0));
+        assert_eq!(read("90"), (90, 0));
+        assert_eq!(read("120"), (120, 0));
+        assert_eq!(read("121"), (15, 1));
+        assert_eq!(read("soon"), (15, 1));
     }
 
     #[test]

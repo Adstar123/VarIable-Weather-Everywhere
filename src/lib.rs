@@ -11,6 +11,7 @@ pub mod brain;
 pub mod config;
 #[cfg(windows)]
 pub mod dll;
+pub mod feedback;
 pub mod game;
 pub mod hook;
 pub mod log;
@@ -47,6 +48,7 @@ fn load_config(dir: &std::path::Path) -> config::Config {
 }
 
 /// The settings in `dir`, unless they turn the mod off.
+#[cfg(windows)]
 fn settings(dir: &std::path::Path) -> Option<config::Config> {
     let cfg = load_config(dir);
     log::set_verbose(cfg.dev);

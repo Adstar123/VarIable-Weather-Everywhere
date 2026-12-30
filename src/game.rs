@@ -321,12 +321,8 @@ pub mod id {
     /// `(u32 flag) -> bool`: the read-only story flag lookup (not 0x622C67FF3C2BDB16, which
     /// removes flags).
     pub const IS_STORY_FLAG_SET: u64 = 0xD0D3_FDB7_0A5F_EE95;
-    /// `() -> bool`: the mission flag that missions set while they run. Its handler reads the byte
-    /// that `SET_MISSION_FLAG` (0xA57D0A7C46C570F5, VIper) writes, under the same lock (1.0.2.1:
-    /// handler 0x3E86CF0, getter 0x3EB0740, setter 0x3E95DD0, the byte at 0x98F84A8).
-    pub const GET_MISSION_FLAG: u64 = 0xDDDB_538E_4C47_4272;
 
-    pub const ALL: [(u64, &str); 20] = [
+    pub const ALL: [(u64, &str); 19] = [
         (PLAYER_PED_ID, "PLAYER_PED_ID"),
         (GET_GAME_TIMER, "GET_GAME_TIMER"),
         (GET_CLOCK_HOURS, "GET_CLOCK_HOURS"),
@@ -346,7 +342,6 @@ pub mod id {
         (IS_PLAYER_SWITCH_IN_PROGRESS, "IS_PLAYER_SWITCH_IN_PROGRESS"),
         (FORCE_LIGHTNING_FLASH, "FORCE_LIGHTNING_FLASH"),
         (IS_STORY_FLAG_SET, "IS_STORY_FLAG_SET"),
-        (GET_MISSION_FLAG, "GET_MISSION_FLAG"),
     ];
 }
 
@@ -481,6 +476,16 @@ pub const RAIN_WRITE: Site = Site {
     ],
 };
 
+/// What `MISC::SET_MISSION_FLAG` (0x37A6A63FE57FA549, handler 0x3E90DF0) runs: `cmp [rip+X], cl; je;
+/// mov [rip+X], cl; ret`, X = the mission flag, a byte missions set while they run (0x9E40E38). The
+/// only code that writes it. This build has no command that reads it, so the byte is read. (Not
+/// 0xDDDB538E4C474272, which reads whether a character swap is active.)
+pub const MISSION_FLAG_SET: Site = Site {
+    name: "mission flag setter",
+    rva: 0x03E9_5DE0,
+    bytes: &[0x38, 0x0d, 0x52, 0xb0, 0xfa, 0x05, 0x74, 0x06, 0x88, 0x0d, 0x4a, 0xb0, 0xfa, 0x05, 0xc3],
+};
+
 /// The RVA a `rip`-relative operand points at: its 32-bit displacement sits at `disp_at` (from the
 /// site's start) and the instruction ends at `end`.
 pub fn rip_target(site_rva: u32, bytes: &[u8], disp_at: usize, end: usize) -> u32 {
@@ -519,6 +524,8 @@ pub struct Engine {
     pub seasons: Option<(usize, usize)>,
     /// `f32` rain at the camera.
     pub rain: Option<usize>,
+    /// `u8` mission flag.
+    pub mission_flag: Option<usize>,
 }
 
 pub const WEATHER_TYPE_SIZE: usize = 56;
@@ -551,7 +558,11 @@ impl Engine {
             let s = &RAIN_WRITE;
             b + rip_target(s.rva, s.bytes, 22, 26) as usize
         });
-        Engine { index_fn, reset_forced_fn, set_now_persist_fn, clear_persist_fn, types, persist, threads, seasons, rain }
+        let mission_flag = verify(img, &MISSION_FLAG_SET).then(|| {
+            let s = &MISSION_FLAG_SET;
+            b + rip_target(s.rva, s.bytes, 2, 6) as usize
+        });
+        Engine { index_fn, reset_forced_fn, set_now_persist_fn, clear_persist_fn, types, persist, threads, seasons, rain, mission_flag }
     }
 
     /// The game's weather types, by name hash, in its order.
@@ -569,6 +580,15 @@ impl Engine {
         let (count_at, table_at) = self.types?;
         let t = read::<usize>(table_at)?;
         Some((if plausible(t) { t } else { 0 }, read::<u32>(count_at)?))
+    }
+
+    /// Whether the game's mission flag is set (`None`: not readable, or not a flag's value).
+    pub fn mission_flag_now(&self) -> Option<bool> {
+        match read::<u8>(self.mission_flag?)? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     /// Rain at the camera now (0 dry), if readable.
@@ -703,6 +723,39 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both instructions of the setter name the same byte, and it is not the character swap's.
+    #[test]
+    fn the_mission_flag_is_the_byte_its_setter_writes() {
+        let s = &MISSION_FLAG_SET;
+        assert_eq!(rip_target(s.rva, s.bytes, 2, 6), 0x09E4_0E38);
+        assert_eq!(rip_target(s.rva, s.bytes, 10, 14), 0x09E4_0E38);
+    }
+
+    #[test]
+    fn a_mission_flag_that_cannot_be_read_is_unknown() {
+        let mut byte = Box::new(0u8);
+        let mut e = Engine {
+            index_fn: None,
+            reset_forced_fn: None,
+            set_now_persist_fn: None,
+            clear_persist_fn: None,
+            types: None,
+            persist: None,
+            threads: None,
+            seasons: None,
+            rain: None,
+            mission_flag: None,
+        };
+        assert_eq!(e.mission_flag_now(), None);
+        let at = &raw mut *byte;
+        e.mission_flag = Some(at as usize);
+        for (v, want) in [(0, Some(false)), (1, Some(true)), (0xCC, None)] {
+            // SAFETY: our own byte.
+            unsafe { at.write_volatile(v) };
+            assert_eq!(e.mission_flag_now(), want);
+        }
+    }
 
     /// A fake program: `hash` at +16 and an import table of `imports` (24 bytes an entry).
     fn program(hash: u32, imports: &[usize]) -> (Vec<u64>, Vec<u64>) {

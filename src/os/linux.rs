@@ -148,11 +148,6 @@ pub fn key_down(vk: u32) -> bool {
     u8::try_from(vk).is_ok_and(|vk| host().is_some_and(|h| (h.input.is_key_down)(vk)))
 }
 
-/// Tells the player what a development key did.
-pub fn key_said(text: &str) {
-    crate::pengvin::toast(&format!("VarIable Weather: {text}"));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

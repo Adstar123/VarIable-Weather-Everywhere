@@ -9,9 +9,10 @@ use crate::config::Config;
 use crate::game::{self, Natives, bool_arg, f32_arg, id, u32_arg};
 use crate::rain::{self, RainFix};
 use crate::state::{self, State};
-use crate::{dlog, log, os};
+use crate::{dlog, feedback, log, os};
 
-/// The story-mission controller script: loaded while a story mission runs (VIper's finding).
+/// The story-mission controller script. A running story mission loads it (VIper's finding), but free
+/// roam does too, so it only counts while the game's mission flag can't tell.
 const MISSION_CONTROLLER: u32 = 0xB63F_E7D7;
 const MISSION_CHECK_MS: u64 = 500;
 const DATA_CHECK_MS: u64 = 1_000;
@@ -26,40 +27,6 @@ const STATE_SAVE_MS: u64 = 15_000;
 /// The game's own transition runs this much longer than the mod's blend, so the hold lands while
 /// it is still (just) running: the weather never falls back to the old one in between.
 const TRANSITION_STRETCH: f32 = 1.03;
-
-/// The development keys, in the order [`Runtime::keys`] reads them.
-const KEY_NEXT: usize = 0;
-const KEY_STORM: usize = 1;
-const KEY_SPELL: usize = 2;
-const KEY_TOGGLE: usize = 3;
-const KEY_STATUS: usize = 4;
-
-/// What key `i` did, with the mod now `on`.
-fn key_text(i: usize, on: bool, act: Act, look: &Look) -> String {
-    let what = match i {
-        KEY_NEXT => "next weather",
-        KEY_STORM => "storm system",
-        KEY_SPELL => "new spell",
-        _ => return if on { "mod on" } else { "mod off (the game's own weather)" }.into(),
-    };
-    match act {
-        Act::Step { to, .. } | Act::Hold(to) => format!("{what}: {}", to.name()),
-        Act::Fair { .. } | Act::Release => format!("{what}: the game's own weather"),
-        Act::Nothing => format!(
-            "{what}: not now, {}",
-            if !on {
-                "the mod is off"
-            } else if look.busy {
-                "a mission has the weather"
-            } else if look.quiet {
-                "the screen is loading or faded"
-            } else {
-                "no weather fits"
-            }
-        ),
-    }
-}
-
 /// Development tour: the rain and storm types, each blended to and held for a while, with the rain
 /// that reaches the camera measured.
 const TOUR: &[&str] = &[
@@ -103,6 +70,8 @@ pub struct Runtime {
     released: Option<i32>,
     mission_known: bool,
     mission_flag: MissionFlag,
+    /// The game's own mission flag says so: a mission for certain.
+    mission_sure: bool,
     /// The mission flag as last logged.
     flag_logged: Option<bool>,
     /// Something else holds a weather outside a mission: said once until it lets go.
@@ -111,6 +80,7 @@ pub struct Runtime {
     last_status: u64,
     last_idle: Option<brain::Idle>,
     last_spell: Option<(SpellKind, i64)>,
+    #[cfg(not(target_os = "linux"))]
     keys_down: [bool; 5],
     ticks: u64,
     first_tick_logged: bool,
@@ -183,12 +153,14 @@ impl Runtime {
             released: None,
             mission_known: false,
             mission_flag: MissionFlag::default(),
+            mission_sure: false,
             flag_logged: Some(false),
             other_hold_logged: false,
             last_fair_check: 0,
             last_status: 0,
             last_idle: None,
             last_spell: None,
+            #[cfg(not(target_os = "linux"))]
             keys_down: [false; 5],
             ticks: 0,
             first_tick_logged: false,
@@ -286,7 +258,7 @@ impl Runtime {
         if !self.n.has(id::SET_SEASON_AND_CYCLE) || !self.n.has(id::GET_SEASON) || !self.n.has(id::GET_SEASON_CYCLE) {
             log!("season commands missing: fair spells use whatever season the game is on");
         }
-        if self.eng.threads.is_none() {
+        if self.eng.mission_flag.is_none() && self.eng.threads.is_none() {
             log!("story missions can't be told apart in this build: the mod changes the weather in missions too");
         }
         self.possible = can_step && can_hold && can_clear && can_check && can_clock;
@@ -386,14 +358,16 @@ impl Runtime {
         );
         if available.iter().filter(|k| !k.is_fair()).count() >= 3 {
             let per = brain::WEATHER_MINUTES_PER_REAL_MINUTE;
-            let tuning = brain::Tuning::new(
+            let mut tuning = brain::Tuning::new(
                 self.cfg.variance,
                 self.cfg.hurricanes,
                 self.cfg.fair_share,
                 (self.cfg.spell_minutes_min * per, self.cfg.spell_minutes_max * per),
                 self.fast(),
             );
+            tuning.manual_ms = self.cfg.manual_minutes * 60_000;
             let mut engine = brain::Engine::new(tuning, self.seed, available);
+            engine.on = self.cfg.enabled;
             let clock_min = (self.weather_ms / 60_000) as i64;
             if let Some(saved) = self.pending.take() {
                 if engine.restore(saved, clock_min) {
@@ -504,9 +478,7 @@ impl Runtime {
                 false
             }
         };
-        // Missions without the story mission controller still set the game's mission flag.
-        // SAFETY: on the tick (a game script thread); no arguments.
-        let flag_now = unsafe { self.n.bool(id::GET_MISSION_FLAG) };
+        let flag_now = self.eng.mission_flag_now();
         if flag_now != self.flag_logged {
             self.flag_logged = flag_now;
             log!(
@@ -521,14 +493,16 @@ impl Runtime {
         let was_stuck = self.mission_flag.stuck;
         let flag = self.mission_flag.update(flag_now, now);
         if self.mission_flag.stuck && !was_stuck {
-            log!("the game's mission flag has been on for an hour: taken as left on by a script, the weather carries on");
+            log!("the game's mission flag has been on for three hours: taken as left on by a script, the weather carries on");
         }
-        let m = controller || flag;
+        self.mission_sure = flag;
+        // The controller script is loaded in free roam too: it only counts while the flag can't tell.
+        let m = self.mission_flag.in_mission(flag, controller);
         if m != self.in_mission {
             if m {
                 log!(
                     "{}: the spells go on unless it sets its own weather",
-                    if controller { "mission started" } else { "mission started (the game's mission flag)" }
+                    if flag { "mission started (the game's mission flag)" } else { "mission started (its script is loaded; the flag can't tell yet)" }
                 );
             } else {
                 log!("mission over");
@@ -577,9 +551,9 @@ impl Runtime {
         }
     }
 
-    fn holder(&self) -> Holder {
+    fn holder(&self, persist: Option<i32>) -> Holder {
         let held = self.weather.as_ref().and_then(|w| w.held).and_then(|k| self.index.get(&k).copied());
-        brain::holder_of(self.eng.persisting(), held, self.released)
+        brain::holder_of(persist, held, self.released)
     }
 
     // --- Doing ----------------------------------------------------------------------------------------
@@ -823,6 +797,92 @@ impl Runtime {
         log!("spell: {} for {}{partway}{first}", s.kind.name(), self.real(s.end_min - s.start_min));
     }
 
+    fn run_hotkey_slot(&mut self, slot: usize, look: &Look) {
+        #[cfg(windows)]
+        os::key_taken();
+        let _said = self.hotkey(slot, look);
+        #[cfg(target_os = "linux")]
+        crate::pengvin::toast(&_said);
+    }
+
+    /// Does what key `slot` asks (0 next weather, 1 storm, 2 new spell, 3 toggle, 4 status), and
+    /// says what came of it.
+    fn hotkey(&mut self, slot: usize, look: &Look) -> String {
+        if slot == 4 {
+            self.status(look);
+            return match self.weather.as_ref() {
+                Some(w) => feedback::status(w.on, w.manual_until.is_some(), look, w.spell.map(|s| s.kind), w.current),
+                None => feedback::blocked("the weather is not loaded yet (logged)"),
+            };
+        }
+        if self.tour.is_some() {
+            log!("key: the tour is running (set tour = 0 in the ini to skip it)");
+            return feedback::blocked("the weather tour is running");
+        }
+        let storm = self.cfg.storm_kind;
+        let Some(w) = self.weather.as_mut() else {
+            log!("key: the weather spells are not running (yet)");
+            return feedback::blocked("the weather is not loaded yet");
+        };
+        let spells = w.spells;
+        let ours = w.holding() || w.blend.is_some();
+        let (what, act) = match slot {
+            0 => ("next weather", w.next_now(look)),
+            1 => ("storm system", w.storm_now(look, storm)),
+            2 => {
+                let act = match w.new_spell_now(look) {
+                    Act::Fair { release: false } if ours && !look.busy && look.holder != Holder::Other => Act::Fair { release: true },
+                    other => other,
+                };
+                ("new spell", act)
+            }
+            _ => {
+                let on = !w.on;
+                self.cfg.enabled = on;
+                #[cfg(target_os = "linux")]
+                crate::pengvin::sync_enabled_config(on);
+                let act = w.set_on(on, look);
+                let act = if !on { Self::release_if_ours(act, ours, look) } else { act };
+                (if on { "mod on" } else { "mod off (the game's own weather)" }, act)
+            }
+        };
+        let said = if slot == 3 {
+            log!("key: {what}");
+            feedback::toggled(w.on)
+        } else if let Some(said) = feedback::changed(act, w.spell.map(|s| s.kind), w.spells != spells) {
+            log!("key: {what}");
+            said
+        } else {
+            let why = feedback::blocked_reason(w.on, look);
+            log!("key: {what}: not now ({why})");
+            feedback::blocked(why)
+        };
+        self.apply(act);
+        self.log_spell(look);
+        said
+    }
+
+    /// A blend of ours still running is broken off too when the mod is turned off, though nobody
+    /// holds the weather yet; a mission's or another mod's weather is left alone.
+    fn release_if_ours(act: Act, ours: bool, look: &Look) -> Act {
+        if act == Act::Nothing && ours && !look.busy && look.holder != Holder::Other {
+            Act::Release
+        } else {
+            act
+        }
+    }
+
+    /// The mod switched on or off in the settings since the last tick: the engine follows, letting
+    /// go of the weather only if it is ours (a mission's stays).
+    fn follow_enabled(&mut self, look: &Look) {
+        let on = self.cfg.enabled;
+        let Some(w) = self.weather.as_mut().filter(|w| w.on != on) else { return };
+        let ours = w.holding() || w.blend.is_some();
+        let act = w.set_on(on, look);
+        self.apply(if !on { Self::release_if_ours(act, ours, look) } else { act });
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn keys(&mut self, look: &Look) {
         // Only while the game is in front.
         let front = os::game_in_front();
@@ -831,38 +891,31 @@ impl Runtime {
             let down = front && os::key_down(vk);
             let pressed = down && !self.keys_down[i];
             self.keys_down[i] = down;
-            if !pressed {
-                continue;
+            if pressed {
+                self.run_hotkey_slot(i, look);
             }
-            let (said, act) = self.press(i, look);
-            log!("key: {said}");
-            os::key_said(&said);
-            self.apply(act);
-            self.log_spell(look);
         }
     }
 
-    /// Does what key `i` is for: what to tell the player, and what is left to do.
-    fn press(&mut self, i: usize, look: &Look) -> (String, Act) {
-        if i == KEY_STATUS {
-            self.status(look);
-            return ("status written to the log".into(), Act::Nothing);
+    #[cfg(target_os = "linux")]
+    fn dispatch_pengvin_actions(&mut self, look: &Look) {
+        let mask = crate::pengvin::take_pending_actions();
+        if mask == 0 {
+            return;
         }
-        if self.tour.is_some() {
-            return ("not now: the tour is running (tour = 0 in the ini skips it)".into(), Act::Nothing);
+        for i in 0..5 {
+            if (mask & (1u8 << i)) != 0 {
+                self.run_hotkey_slot(i, look);
+            }
         }
-        let storm = self.cfg.storm_kind;
-        let Some(w) = self.weather.as_mut() else {
-            return ("not now: the weather spells are not running (yet)".into(), Act::Nothing);
-        };
-        let act = match i {
-            KEY_NEXT => w.next_now(look),
-            KEY_STORM => w.storm_now(look, storm),
-            KEY_SPELL => w.new_spell_now(look),
-            KEY_TOGGLE => w.set_on(!w.on, look),
-            _ => Act::Nothing,
-        };
-        (key_text(i, w.on, act, look), act)
+    }
+
+    fn mission_status(&self, busy: bool) -> &'static str {
+        if self.mission_known || (self.eng.mission_flag.is_some() && self.mission_flag.usable()) {
+            if busy { "yes" } else { "no" }
+        } else {
+            "unknown"
+        }
     }
 
     fn status(&mut self, l: &Look) {
@@ -880,7 +933,7 @@ impl Runtime {
             brain::season_name(season, cycle),
             persist,
             l.holder,
-            if self.mission_known { if l.busy { "yes" } else { "no" } } else { "unknown" },
+            self.mission_status(l.busy),
             l.quiet,
             w.map(|w| w.idle),
             w.and_then(|w| w.spell).map_or("-", |s| s.kind.name()),
@@ -900,13 +953,17 @@ impl Runtime {
         let now = self.now_ms();
         self.resolve_data(now);
         self.check_mission(now);
-        if self.eng.persisting() == Some(-1) {
+        let persist = self.eng.persisting();
+        // The hold let go of is gone, or another one took its place.
+        if persist.is_some() && persist != self.released {
             self.released = None;
         }
-        let holder = self.holder();
+        let holder = self.holder(persist);
         let ours = self.weather.as_ref().is_some_and(|w| w.holding());
         let was_busy = self.mission_busy;
-        self.mission_busy = self.mission_weather.update(self.in_mission, holder, ours);
+        // While only the controller script tells, a weather that comes up may have been set by hand.
+        let picked = !self.mission_sure && self.weather.as_ref().is_some_and(|w| w.picked(holder, persist));
+        self.mission_busy = self.mission_weather.update(self.in_mission, holder, ours, picked);
         if self.mission_busy && !was_busy {
             log!("the mission set its own weather: it plays until the mission is over");
         }
@@ -921,13 +978,17 @@ impl Runtime {
         }
         self.last_clock_min = Some(game_min);
         let clock_min = self.weather_clock(now, self.data_ready && !quiet);
-        let look = Look { now_ms: now, clock_min, busy: self.mission_busy, quiet, from, to, blend, holder, hour };
+        let look = Look { now_ms: now, clock_min, busy: self.mission_busy, quiet, from, to, blend, holder, persist, hour };
 
         if !self.first_tick_logged {
             self.first_tick_logged = true;
             log!("first tick: weather {} -> {} ({:.0}%), hour {hour}", brain::hash_name(from), brain::hash_name(to), blend * 100.0);
         }
+        self.follow_enabled(&look);
+        #[cfg(target_os = "linux")]
+        self.dispatch_pengvin_actions(&look);
         if self.cfg.dev {
+            #[cfg(not(target_os = "linux"))]
             self.keys(&look);
             if (from, to) != self.last_weather_logged && blend.is_finite() {
                 dlog!("game weather: {} -> {} ({:.0}%)", brain::hash_name(from), brain::hash_name(to), blend * 100.0);
@@ -956,7 +1017,7 @@ impl Runtime {
         let Some(w) = self.weather.as_mut() else { return };
         // The engine takes the weather back from anything else outside a mission (a menu, or a
         // mission the mod can't see): say so once, naming the weather it held.
-        let other = look.holder == Holder::Other && !look.busy && !look.quiet && w.held.is_some();
+        let other = w.tuning.manual_ms == 0 && look.holder == Holder::Other && !look.busy && !look.quiet && w.held.is_some();
         if other && !self.other_hold_logged {
             log!(
                 "weather: something else holds {} outside a mission (a menu, or a mission the mod can't see?): blending ours back",
@@ -971,6 +1032,7 @@ impl Runtime {
                 "weather: something else changed the weather while ours blended in (a menu or a script?): {}",
                 match act {
                     Act::Hold(_) => "held at once (a load)",
+                    Act::Nothing => "it stays for now",
                     _ => "blending to ours again from there",
                 }
             );
@@ -984,12 +1046,18 @@ impl Runtime {
                     brain::Idle::Running => "running",
                     brain::Idle::Busy => "paused for a mission",
                     brain::Idle::Settling => "mission over, taking over again shortly",
+                    brain::Idle::Manual => "waiting: another weather is held (a trainer, or left behind by a mission)",
                     brain::Idle::Off => "off",
                 }
             );
             self.last_idle = Some(idle);
         }
         let changed = act != Act::Nothing;
+        // Ours blends in: a hold that stays from here on is somebody's (in a mission it would pass
+        // for the mission's own weather).
+        if matches!(act, Act::Step { .. }) && !self.in_mission {
+            self.released = None;
+        }
         self.apply(act);
         self.log_spell(&look);
         if changed || now.wrapping_sub(self.last_state_save) >= STATE_SAVE_MS {
@@ -1010,6 +1078,31 @@ pub fn install(rt: Runtime) {
     *RT.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt);
 }
 
+/// Whether the mod got going in this build.
+pub fn installed() -> bool {
+    RT.lock().is_ok_and(|g| g.is_some())
+}
+
+/// Changes the settings; switching the mod on or off takes effect at the next tick.
+pub fn update_config(f: impl FnOnce(&mut Config)) {
+    let Ok(mut g) = RT.lock() else { return };
+    let Some(rt) = g.as_mut() else { return };
+    f(&mut rt.cfg);
+    let fast = rt.fast();
+    let per = brain::WEATHER_MINUTES_PER_REAL_MINUTE;
+    let mut tuning = brain::Tuning::new(
+        rt.cfg.variance,
+        rt.cfg.hurricanes,
+        rt.cfg.fair_share,
+        (rt.cfg.spell_minutes_min * per, rt.cfg.spell_minutes_max * per),
+        fast,
+    );
+    tuning.manual_ms = rt.cfg.manual_minutes * 60_000;
+    if let Some(w) = rt.weather.as_mut() {
+        w.tuning = tuning;
+    }
+}
+
 /// One tick (from the hook, on a game script thread).
 pub fn tick() {
     let mut g = match RT.try_lock() {
@@ -1025,17 +1118,158 @@ pub fn tick() {
 mod tests {
     use super::*;
 
+    /// A runtime with the engine going and no game behind it.
+    fn runtime() -> Runtime {
+        let eng = game::Engine {
+            index_fn: None,
+            reset_forced_fn: None,
+            set_now_persist_fn: None,
+            clear_persist_fn: None,
+            types: None,
+            persist: None,
+            threads: None,
+            seasons: None,
+            rain: None, mission_flag: None,
+        };
+        let mut rt = Runtime::new(Config::default(), Natives::new(HashMap::new()), eng, 7);
+        let tuning = brain::Tuning::new(brain::Variance::High, true, 40, (300, 2_700), false);
+        rt.weather = Some(brain::Engine::new(tuning, 7, Kind::ALL.to_vec()));
+        rt
+    }
+
+    fn look() -> Look {
+        let clear = Kind::Clear.hash();
+        Look { now_ms: 1_000, clock_min: 0, busy: false, quiet: false, from: clear, to: clear, blend: 0.0, holder: Holder::Nobody, persist: None, hour: 12 }
+    }
+
+    /// The message for the blend the engine is in, `lead` in front.
+    fn blending(rt: &Runtime, lead: &str) -> String {
+        let b = rt.weather.as_ref().unwrap().blend.unwrap();
+        assert!((45_000..=90_000).contains(&b.len_ms));
+        let secs = (b.len_ms + 500) / 1000;
+        if lead.is_empty() {
+            format!("VarIable Weather: blending to {} ({secs}s)", b.to.name())
+        } else {
+            format!("VarIable Weather: {lead}{} ({secs}s)", b.to.name())
+        }
+    }
+
     #[test]
-    fn a_key_says_what_it_did() {
-        let look = |busy, quiet| Look { now_ms: 0, clock_min: 0, busy, quiet, from: 0, to: 0, blend: 0.0, holder: Holder::Us, hour: 12 };
-        let free = look(false, false);
-        let rain = Act::Step { from: 0, to: Kind::Rain, t: 0.0, len_ms: 1 };
-        assert_eq!(key_text(KEY_NEXT, true, rain, &free), "next weather: Rain");
-        assert_eq!(key_text(KEY_SPELL, true, Act::Fair { release: true }, &free), "new spell: the game's own weather");
-        assert_eq!(key_text(KEY_TOGGLE, true, Act::Nothing, &free), "mod on");
-        assert_eq!(key_text(KEY_TOGGLE, false, Act::Release, &free), "mod off (the game's own weather)");
-        // Off comes first: nothing else matters then.
-        assert_eq!(key_text(KEY_NEXT, false, Act::Nothing, &look(true, true)), "next weather: not now, the mod is off");
-        assert_eq!(key_text(KEY_STORM, true, Act::Nothing, &look(true, false)), "storm system: not now, a mission has the weather");
+    fn each_key_says_what_it_did() {
+        let mut rt = runtime();
+        let l = look();
+        let said = rt.hotkey(0, &l);
+        assert_eq!(said, blending(&rt, "Unsettled: "));
+        let said = rt.hotkey(0, &l);
+        assert_eq!(said, blending(&rt, ""));
+        assert_eq!(rt.hotkey(2, &l), "VarIable Weather: fair weather (title's own)");
+        assert_eq!(rt.hotkey(4, &l), "VarIable Weather: fair / Clear (logged)");
+        let said = rt.hotkey(2, &l);
+        let lead = match rt.weather.as_ref().unwrap().spell.unwrap().kind {
+            SpellKind::StormSystem => "Storm: ",
+            _ => "Unsettled: ",
+        };
+        assert_eq!(said, blending(&rt, lead));
+        let said = rt.hotkey(1, &l);
+        assert_eq!(said, blending(&rt, "Storm: "));
+        assert!(said.contains("Tropical storm"));
+        // A storm system is already on: the storm key starts another.
+        assert_eq!(rt.hotkey(1, &l), blending(&rt, "Storm: "));
+        assert_eq!(rt.hotkey(4, &l), "VarIable Weather: storm system / Tropical storm (logged)");
+    }
+
+    #[test]
+    fn release_if_ours_breaks_off_a_blend_but_leaves_missions_and_others_alone() {
+        let l = look();
+        assert_eq!(Runtime::release_if_ours(Act::Nothing, true, &l), Act::Release);
+        assert_eq!(Runtime::release_if_ours(Act::Nothing, false, &l), Act::Nothing);
+        assert_eq!(Runtime::release_if_ours(Act::Nothing, true, &Look { busy: true, ..l }), Act::Nothing);
+        assert_eq!(Runtime::release_if_ours(Act::Nothing, true, &Look { holder: Holder::Other, ..l }), Act::Nothing);
+        // Home while quiet mid-blend stays blocked and does not clear the blend.
+        let mut rt = runtime();
+        rt.hotkey(1, &l);
+        assert!(rt.weather.as_ref().unwrap().blend.is_some());
+        assert_eq!(rt.hotkey(2, &Look { quiet: true, ..l }), "VarIable Weather: the screen is loading or faded");
+        assert!(rt.weather.as_ref().unwrap().blend.is_some());
+    }
+
+    #[test]
+    fn a_key_that_can_not_work_now_says_why_and_changes_nothing() {
+        let mut rt = runtime();
+        let l = look();
+        for slot in 0..3 {
+            assert_eq!(rt.hotkey(slot, &Look { busy: true, ..l }), "VarIable Weather: a mission has the weather");
+            assert_eq!(rt.hotkey(slot, &Look { quiet: true, ..l }), "VarIable Weather: the screen is loading or faded");
+        }
+        assert_eq!(rt.hotkey(3, &l), "VarIable Weather: OFF (manual weather allowed)");
+        assert!(!rt.cfg.enabled);
+        for slot in 0..3 {
+            assert_eq!(rt.hotkey(slot, &l), "VarIable Weather: the mod is switched off");
+        }
+        assert!(rt.weather.as_ref().unwrap().spell.is_none());
+        assert_eq!(rt.hotkey(3, &l), "VarIable Weather: ON");
+        assert!(rt.cfg.enabled);
+        rt.weather.as_mut().unwrap().available.retain(|&k| k != Kind::TropicalStorm);
+        assert_eq!(rt.hotkey(1, &l), "VarIable Weather: no such weather available here");
+        rt.weather = None;
+        assert_eq!(rt.hotkey(0, &l), "VarIable Weather: the weather is not loaded yet");
+    }
+
+    #[test]
+    fn switched_off_in_the_settings_the_engine_holds_nothing() {
+        let mut rt = runtime();
+        rt.weather.as_mut().unwrap().held = Some(Kind::Rain);
+        rt.cfg.enabled = false;
+        rt.follow_enabled(&look());
+        let w = rt.weather.as_ref().unwrap();
+        assert!(!w.on && !w.holding());
+        // So a mission starting meanwhile isn't taken to have cleared a weather of ours.
+        assert!(!MissionWeather::default().update(true, Holder::Nobody, w.holding(), false));
+        rt.cfg.enabled = true;
+        rt.follow_enabled(&look());
+        assert!(rt.weather.as_ref().unwrap().on);
+    }
+
+    #[test]
+    fn mission_status_uses_mission_flag_when_script_table_is_unreadable() {
+        let mut rt = runtime();
+        assert_eq!(rt.mission_status(false), "unknown");
+        assert_eq!(rt.mission_status(true), "unknown");
+
+        // Mission flag address resolved, but not yet seen off: still unknown.
+        rt.eng.mission_flag = Some(0x1_0000);
+        rt.mission_flag.update(Some(true), 1_000);
+        assert_eq!(rt.mission_status(false), "unknown");
+
+        // Once seen off and readable, mission status is known even without the script table.
+        rt.mission_flag.update(Some(false), 2_000);
+        assert_eq!(rt.mission_status(false), "no");
+        assert_eq!(rt.mission_status(true), "yes");
+
+        // If the mission flag stops being readable, fall back to unknown.
+        rt.mission_flag.update(None, 3_000);
+        assert_eq!(rt.mission_status(false), "unknown");
+
+        // Script table alone also makes mission status known.
+        rt.eng.mission_flag = None;
+        rt.mission_known = true;
+        assert_eq!(rt.mission_status(false), "no");
+        assert_eq!(rt.mission_status(true), "yes");
+    }
+
+    /// The only test that ticks: a tick takes the pending keys, which every test here shares.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_pengvin_reports_acts_on_the_next_tick() {
+        let mut rt = runtime();
+        // SAFETY: the callback only takes numbers.
+        unsafe { crate::pengvin::on_action_trigger(0, 1) };
+        // Not a key of ours.
+        unsafe { crate::pengvin::on_action_trigger(5, 6) };
+        rt.frame();
+        let w = rt.weather.as_ref().unwrap();
+        assert_eq!(w.spell.map(|s| s.kind), Some(SpellKind::Mixed));
+        assert!(w.blend.is_some());
+        assert_eq!(crate::pengvin::take_pending_actions(), 0);
     }
 }
